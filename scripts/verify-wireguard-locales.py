@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Verify custom WireGuard translations and their compiled Android configurations."""
+"""Verify WireGuard translations in a patch bundle and in patched APKs."""
 import argparse
 import hashlib
 import json
@@ -15,6 +15,7 @@ LOCALES = {'ko-rKR': 'ko', 'ja-rJP': 'ja', 'zh-rCN': 'zh-rCN', 'zh-rTW': 'zh-rTW
            'es-rES': 'es', 'fr-rFR': 'fr', 'de-rDE': 'de', 'pt-rBR': 'pt-rBR'}
 PREFIX = 'morphe_wireguard_'
 GROUP = 'shared-youtube/strings.xml'
+TRANSLATIONS_FILE = 'morphe_translations_file'
 
 
 def resource_strings(contents):
@@ -22,7 +23,7 @@ def resource_strings(contents):
     names = [x.attrib['name'] for x in items]
     if len(names) != len(set(names)):
         raise ValueError('Duplicate resource names')
-    return {x.attrib['name']: ''.join(x.itertext()) for x in items if x.attrib['name'].startswith(PREFIX)}
+    return {x.attrib['name']: ''.join(x.itertext()) for x in items}
 
 
 def normalize(value):
@@ -35,7 +36,7 @@ def parsed_resources(text):
     current = None
     for line in text.splitlines():
         if re.match(r'\s*resource\s+', line):
-            match = re.search(r'\bstring/(morphe_wireguard_[a-z0-9_]+)\s*$', line)
+            match = re.search(r'\bstring/(morphe_wireguard_[a-z0-9_]+|morphe_translations_file)\s*$', line)
             current = match.group(1) if match else None
             if current:
                 if current in resources:
@@ -60,27 +61,66 @@ def verify_tables(tables, expected):
     return {locale or 'default': len(strings) for locale, strings in expected.items()}
 
 
+def bundle_translations(archive):
+    defaults = resource_strings(archive.read('addresources/values/' + GROUP))
+    english = {key: value for key, value in defaults.items() if key.startswith(PREFIX)}
+    if len(english) != 60:
+        raise ValueError('Expected exactly 60 English WireGuard resources')
+    expected = {'': english}
+    uses_assets = any(name.startswith('addresources-json/') for name in archive.namelist())
+    for source, target in LOCALES.items():
+        if uses_assets:
+            array = json.loads(archive.read(f'addresources-json/values-{source}/shared-youtube.json'))
+            # The bundle indexes the translation array by the order of all default strings.
+            # Its converter can omit trailing null entries.
+            if not isinstance(array, list) or len(array) > len(defaults):
+                raise ValueError('Invalid WireGuard translation array: ' + source)
+            values = dict(zip(defaults, array))
+            translated = {key: values.get(key) for key in english}
+        else:
+            values = resource_strings(archive.read(f'addresources/values-{source}/{GROUP}'))
+            translated = {key: value for key, value in values.items() if key.startswith(PREFIX)}
+        if translated.keys() != english.keys() or not all(
+                isinstance(value, str) and value.strip() for value in translated.values()):
+            raise ValueError('Incomplete WireGuard translation: ' + source)
+        expected[target] = translated
+    return expected, uses_assets
+
+
+def verify_apk_assets(apk, tables, expected):
+    markers = tables.get(TRANSLATIONS_FILE, {})
+    if markers.get('') != '':
+        raise ValueError('Default locale must use the compiled string resources')
+    counts = verify_tables(tables, {'': expected['']})
+    with zipfile.ZipFile(apk) as archive:
+        for locale in LOCALES.values():
+            if markers.get(locale) != locale:
+                raise ValueError('Missing or incorrect translation file selector: ' + locale)
+            strings = json.loads(archive.read(f'assets/morphe/strings/{locale}.json'))
+            if not isinstance(strings, dict):
+                raise ValueError('Invalid translation asset: ' + locale)
+            for key, value in expected[locale].items():
+                if strings.get(key) != value:
+                    raise ValueError(f'Missing or changed localized asset string: {key}/{locale}')
+            counts[locale] = len(expected[locale])
+    return counts
+
+
 def verify(bundle, apks, aapt2):
     with zipfile.ZipFile(bundle) as archive:
-        english = resource_strings(archive.read('addresources/values/' + GROUP))
-        if len(english) != 60:
-            raise ValueError('Expected exactly 60 English WireGuard resources')
-        expected = {'': english}
-        for source, target in LOCALES.items():
-            translated = resource_strings(archive.read('addresources/values-' + source + '/' + GROUP))
-            if translated.keys() != english.keys() or not all(v.strip() for v in translated.values()):
-                raise ValueError('Incomplete WireGuard translation: ' + source)
-            expected[target] = translated
+        expected, uses_assets = bundle_translations(archive)
     checks = []
     for apk in apks:
         process = subprocess.run([str(aapt2), 'dump', 'resources', str(apk)], check=True,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        counts = verify_tables(parsed_resources(process.stdout.decode('utf-8', errors='replace')), expected)
+        tables = parsed_resources(process.stdout.decode('utf-8', errors='replace'))
+        counts = verify_apk_assets(apk, tables, expected) if uses_assets else verify_tables(tables, expected)
         checks.append({'apk': str(apk), 'apk_sha256': hashlib.sha256(apk.read_bytes()).hexdigest(),
                        'verified_resource_counts': counts, 'status': 'PASS'})
+    scope = 'Compiled resources and JSON asset values' if uses_assets else 'Compiled resource values'
     return {'status': 'PASS', 'bundle_sha256': hashlib.sha256(bundle.read_bytes()).hexdigest(),
-            'locales': LOCALES, 'strings_per_locale': len(english), 'apks': checks,
-            'scope': 'Compiled resources and value equality; Android rendering NOT RUN'}
+            'locales': LOCALES, 'strings_per_locale': len(expected['']), 'apks': checks,
+            'scope': scope + '; Android rendering NOT RUN'}
 
 
 def main():
