@@ -12,23 +12,14 @@ import androidx.annotation.Nullable;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.io.IOException;
-import java.net.HttpURLConnection;
-import java.net.SocketTimeoutException;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
-import app.morphe.extension.shared.requests.Requester;
 
 public class EditPlaylistRequest {
-    private static final int MAX_MILLISECONDS_TO_WAIT_FOR_FETCH = 20 * 1000;
-
     private final Future<String> future;
 
     private EditPlaylistRequest(
@@ -42,20 +33,7 @@ public class EditPlaylistRequest {
 
     @Nullable
     public String getResult() {
-        try {
-            Logger.printExceptionIfDebug(() -> !future.isDone() && Utils.isCurrentlyOnMainThread()
-                    ? "Debug: Blocking main thread"
-                    : null);
-            return future.get(MAX_MILLISECONDS_TO_WAIT_FOR_FETCH, TimeUnit.MILLISECONDS);
-        } catch (TimeoutException ex) {
-            Logger.printInfo(() -> "getResult timed out", ex);
-        } catch (InterruptedException ex) {
-            Logger.printException(() -> "getResult interrupted", ex);
-            Thread.currentThread().interrupt();
-        } catch (ExecutionException ex) {
-            Logger.printException(() -> "getResult failure", ex);
-        }
-        return null;
+        return PlaylistRoutes.getResult(future, "getResult");
     }
 
     public static EditPlaylistRequest fetchRequestIfNeeded(
@@ -67,44 +45,25 @@ public class EditPlaylistRequest {
         return new EditPlaylistRequest(Objects.requireNonNull(videoId), playlistId, setVideoId, requestHeader);
     }
 
-    private static void handleConnectionError(String toastMessage, @Nullable Exception ex) {
-        Logger.printInfo(() -> toastMessage, ex);
-    }
-
-    @Nullable
-    private static JSONObject sendRequest(
-            String videoId,
+    /**
+     * Moves an entry of a playlist. Must be called off the main thread.
+     *
+     * @param predecessorSetVideoId The entry to move the video after,
+     *                              or null to move the video to the start of the playlist.
+     */
+    public static void moveVideo(
             String playlistId,
-            @Nullable String setVideoId,
+            String setVideoId,
+            @Nullable String predecessorSetVideoId,
             Map<String, String> requestHeader
     ) {
-        Objects.requireNonNull(videoId);
-        Utils.verifyOffMainThread();
-
-        final long startTime = System.currentTimeMillis();
-        Logger.printDebug(() -> "Fetching edit playlist request, videoId: " + videoId +
-                ", playlistId: " + playlistId + ", setVideoId: " + setVideoId);
-
-        try {
-            byte[] requestBody = PlaylistRoutes.editPlaylistBody(videoId, playlistId, setVideoId);
-            HttpURLConnection connection = PlaylistRoutes.getConnection(PlaylistRoutes.EDIT_PLAYLIST, requestHeader);
-            connection.setFixedLengthStreamingMode(requestBody.length);
-            connection.getOutputStream().write(requestBody);
-            final int responseCode = connection.getResponseCode();
-            if (responseCode == Requester.HTTP_STATUS_CODE_SUCCESS) {
-                return Requester.parseJSONObject(connection);
-            }
-            handleConnectionError("Edit playlist failed with code: " + responseCode, null);
-        } catch (SocketTimeoutException ex) {
-            handleConnectionError("Connection timeout", ex);
-        } catch (IOException ex) {
-            handleConnectionError("Network error", ex);
-        } catch (Exception ex) {
-            Logger.printException(() -> "sendRequest failed", ex);
-        } finally {
-            Logger.printDebug(() -> "video: " + videoId + " took: " + (System.currentTimeMillis() - startTime) + "ms");
+        JSONObject json = PlaylistRoutes.send(PlaylistRoutes.EDIT_PLAYLIST,
+                PlaylistRoutes.moveVideoBody(playlistId, setVideoId, predecessorSetVideoId),
+                requestHeader, "Move video, playlistId: " + playlistId + ", setVideoId: " + setVideoId);
+        if (json != null && "STATUS_SUCCEEDED".equals(json.optString("status"))) {
+            return;
         }
-        return null;
+        Logger.printInfo(() -> "Could not move video in playlist: " + json);
     }
 
     @Nullable
@@ -134,7 +93,10 @@ public class EditPlaylistRequest {
             @Nullable String setVideoId,
             Map<String, String> requestHeader
     ) {
-        JSONObject json = sendRequest(videoId, playlistId, setVideoId, requestHeader);
+        JSONObject json = PlaylistRoutes.send(PlaylistRoutes.EDIT_PLAYLIST,
+                PlaylistRoutes.editPlaylistBody(videoId, playlistId, setVideoId),
+                requestHeader, "Edit playlist, videoId: " + videoId + ", playlistId: " + playlistId
+                        + ", setVideoId: " + setVideoId);
         if (json != null) {
             return parseResponse(json, setVideoId != null && !setVideoId.isEmpty());
         }

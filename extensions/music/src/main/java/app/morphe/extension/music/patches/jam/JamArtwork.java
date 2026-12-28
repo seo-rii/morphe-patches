@@ -11,12 +11,13 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.util.Base64;
 import android.widget.ImageView;
 import androidx.annotation.Nullable;
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
 import app.morphe.extension.shared.requests.Requester;
-import java.io.ByteArrayOutputStream;
+import app.morphe.extension.shared.utils.StreamUtils;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -30,6 +31,8 @@ import java.util.concurrent.Executors;
 
 /** Updates the existing native artwork view; caches one bounded public thumbnail. */
 public final class JamArtwork {
+
+    private static final int MAX_ARTWORK_BYTES = 2 * 1024 * 1024;
 
     private static final Map<ImageView, Drawable> originals =
         new WeakHashMap<>();
@@ -57,6 +60,7 @@ public final class JamArtwork {
 
     @SuppressWarnings("unused")
     public static Bitmap choose(ImageView view, Bitmap local) {
+        if (!JamUI.enabled()) return local;
         views.add(view);
         if (!"Participant".equals(JamPanel.role(JamUI.latest))) {
             localArtwork.put(
@@ -105,7 +109,7 @@ public final class JamArtwork {
         if (!encoded.isEmpty()) value = "data:" + encoded;
         if (value.equals(url)) return;
         url = value;
-        final String requested = value;
+        String requested = value;
         final long token = ++generation;
         picture = null;
         loader.execute(() -> {
@@ -115,9 +119,9 @@ public final class JamArtwork {
                     if (encoded.length() > 180000) throw new IOException(
                         "Artwork too large"
                     );
-                    bytes = android.util.Base64.decode(
+                    bytes = Base64.decode(
                         encoded,
-                        android.util.Base64.DEFAULT
+                        Base64.DEFAULT
                     );
                 } else {
                     HttpURLConnection connection = Requester.openConnection(
@@ -126,19 +130,8 @@ public final class JamArtwork {
                     connection.setConnectTimeout(5000);
                     connection.setReadTimeout(5000);
                     connection.setInstanceFollowRedirects(false);
-                    try (
-                        InputStream input = connection.getInputStream();
-                        ByteArrayOutputStream out = new ByteArrayOutputStream()
-                    ) {
-                        byte[] buffer = new byte[8192];
-                        int count;
-                        while ((count = input.read(buffer)) != -1) {
-                            if (
-                                out.size() + count > 2097152
-                            ) throw new IOException("Artwork too large");
-                            out.write(buffer, 0, count);
-                        }
-                        bytes = out.toByteArray();
+                    try (InputStream input = connection.getInputStream()) {
+                        bytes = StreamUtils.readBytes(input, MAX_ARTWORK_BYTES);
                     } finally {
                         connection.disconnect();
                     }

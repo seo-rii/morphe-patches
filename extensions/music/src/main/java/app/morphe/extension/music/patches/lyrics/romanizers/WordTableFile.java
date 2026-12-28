@@ -12,6 +12,8 @@ import androidx.annotation.Nullable;
 import java.io.File;
 import java.io.IOException;
 
+import app.morphe.extension.shared.Utils;
+
 /** A {@link WordReadingTable} in the dictionary directory, opened on first use and kept open. */
 final class WordTableFile {
 
@@ -37,7 +39,7 @@ final class WordTableFile {
 
     @Nullable
     File file() {
-        File directory = RomanizationDict.directory();
+        File directory = RomanizationDictionary.directory();
         return directory == null ? null : new File(directory, name);
     }
 
@@ -63,31 +65,40 @@ final class WordTableFile {
         table = null;
     }
 
+    /** Removes the table. */
+    void delete() {
+        clear();
+        File file = file();
+        if (file != null && file.exists()) {
+            Utils.deleteQuietly(file);
+        }
+    }
+
     WordReadingTable.Builder newBuilder(File built) throws IOException {
         return new WordReadingTable.Builder(built.toPath(), magic, slotCount);
     }
 
     /** Downloads the source unless an earlier attempt left it behind, and builds the table. */
     void build(File directory, String url, String archiveName, Source source,
-               RomanizationDict.Listener listener) throws IOException {
+               RomanizationDictionary.Listener listener) throws IOException {
         build(directory, url, archiveName, source, listener, Long.MAX_VALUE);
     }
 
     /**
-     * As {@link #build(File, String, String, Source, RomanizationDict.Listener)}, refusing a
+     * As {@link #build(File, String, String, Source, RomanizationDictionary.Listener)}, refusing a
      * source larger than {@code maxBytes}.
      */
     void build(File directory, String url, String archiveName, Source source,
-               RomanizationDict.Listener listener, long maxBytes) throws IOException {
+               RomanizationDictionary.Listener listener, long maxBytes) throws IOException {
         File target = new File(directory, name);
         if (target.isFile()) return;
 
         File archive = new File(directory, archiveName);
         if (!archive.isFile()) {
-            RomanizationDict.download(url, archive, archiveName, listener, maxBytes);
+            RomanizationDictionary.download(url, archive, archiveName, listener, maxBytes);
         }
 
-        File built = new File(directory, name + ".building");
+        File built = RomanizationDictionary.buildingFile(target);
         WordReadingTable.Builder builder = newBuilder(built);
         try {
             source.addTo(archive, builder, listener);
@@ -95,20 +106,18 @@ final class WordTableFile {
         } catch (IOException | RuntimeException ex) {
             // A source that cannot be read must not leave a partial table behind that the next
             // open would take for a finished one.
-            //noinspection ResultOfMethodCallIgnored
-            built.delete();
+            Utils.deleteQuietly(built);
             throw ex;
         }
-        //noinspection ResultOfMethodCallIgnored
-        archive.delete();
+        Utils.deleteQuietly(archive);
 
-        RomanizationDict.commit(built, target);
+        RomanizationDictionary.commit(built, target);
         table = null;
     }
 
     /** Reads a downloaded source into the table being built. */
     interface Source {
         void addTo(File archive, WordReadingTable.Builder builder,
-                   RomanizationDict.Listener listener) throws IOException;
+                   RomanizationDictionary.Listener listener) throws IOException;
     }
 }

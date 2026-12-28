@@ -11,6 +11,7 @@ import android.app.Activity;
 
 import app.morphe.extension.shared.Utils;
 import app.morphe.extension.shared.settings.LongSetting;
+import app.morphe.extension.shared.utils.ActivityUtils;
 
 /**
  * A dialog that asks to fix a problem, shown at most once an hour, so cancelling it is respected
@@ -26,6 +27,7 @@ public final class ReminderDialog {
      * @param lastShown When the dialog was last shown.
      * @return If the dialog was not shown within the last hour.
      */
+    @SuppressWarnings("BooleanMethodIsAlwaysInverted")
     public static boolean isDue(LongSetting lastShown) {
         final long now = System.currentTimeMillis();
         final long last = lastShown.get();
@@ -42,13 +44,17 @@ public final class ReminderDialog {
 
         // Delay so the dialog uses the theme of the fully created activity.
         Utils.runOnMainThreadDelayed(() -> {
-            if (activity.isFinishing() || activity.isDestroyed()) {
+            if (!ActivityUtils.isActive(activity)) {
                 return;
             }
             // Not shown with Utils.showDialog(), because its fragment cannot be restored
             // without the dialog and crashes the app when the activity is recreated.
-            CustomDialog.create(activity, title, message, null, okButtonText, onOkClick,
-                    () -> {}, null, null, true).first.show();
+            new CustomDialog.Builder(activity)
+                    .setTitle(title)
+                    .setMessage(message)
+                    .setOkButton(okButtonText, onOkClick)
+                    .setCancelButton()
+                    .show();
         }, 100);
     }
 }

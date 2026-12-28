@@ -18,6 +18,7 @@ import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.ResourceUtils;
 import app.morphe.extension.shared.Utils;
 import app.morphe.extension.shared.settings.Setting;
+import app.morphe.extension.youtube.settings.Settings;
 
 @SuppressWarnings("unused")
 public class PictureinPictureButtonPatch {
@@ -37,6 +38,7 @@ public class PictureinPictureButtonPatch {
     private static final float MAX_ASPECT_RATIO = 2.39f;
     private static final float MIN_ASPECT_RATIO = 1 / MAX_ASPECT_RATIO;
 
+    @SuppressWarnings("SameReturnValue")
     public static boolean isPatchIncluded() {
         return false; // Modified during patching.
     }
@@ -58,6 +60,29 @@ public class PictureinPictureButtonPatch {
         } catch (Exception ex) {
             Logger.printException(() -> "enterPictureInPicture failure", ex);
         }
+    }
+
+    /**
+     * Injection point.
+     * If picture-in-picture is turned off in the YouTube settings, the app only sets up the actions
+     * of the window opened with the buttons of this patch if it does it when the window opens.
+     */
+    public static boolean setUpPipActionsOnEnter(boolean original) {
+        return original || Settings.PIP_OVERLAY_BUTTON.get() || Settings.PIP_FLYOUT_BUTTON.get();
+    }
+
+    /**
+     * Injection point.
+     * Without this the app does not apply the actions if picture-in-picture is turned off
+     * in the YouTube settings.
+     */
+    public static boolean applyPipParams(boolean original) {
+        if (original) {
+            return true;
+        }
+
+        Activity activity = Utils.getActivity();
+        return activity != null && activity.isInPictureInPictureMode();
     }
 
     private static PictureInPictureParams buildPipParams(Activity activity) {

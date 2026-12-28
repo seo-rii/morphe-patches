@@ -39,9 +39,9 @@ public final class CronetTransport {
     /**
      * Registers an engine returned by {@code CronetEngine.Builder.buildExperimental()}.
      */
-    public static boolean registerCronetEngine(CronetEngine engine, boolean proxyConfigured) {
+    public static void registerCronetEngine(CronetEngine engine, boolean proxyConfigured) {
         if (!isUsableEngine(engine)) {
-            return false;
+            return;
         }
 
         boolean registrationChanged = false;
@@ -64,12 +64,12 @@ public final class CronetTransport {
             Logger.printDebug(() -> "Registered Cronet engine, proxy configured: "
                     + proxyConfigured);
         }
-        return true;
     }
 
     /**
      * Gives the application-wide engine priority over other registered engines.
      */
+    @SuppressWarnings("UnusedReturnValue")
     public static boolean setMainCronetEngine(CronetEngine engine) {
         if (!isUsableEngine(engine)) {
             return false;
@@ -108,7 +108,7 @@ public final class CronetTransport {
         }
 
         if (!requireProxy && allowDirectFallback && !https) {
-            return openDirectHttpConnection(url);
+            return PlaintextHttpURLConnection.openDirect(url);
         }
 
         return new DeferredHttpURLConnection(
@@ -144,7 +144,7 @@ public final class CronetTransport {
 
         boolean https = "https".equalsIgnoreCase(url.getProtocol());
         if (allowDirectFallback && !https) {
-            return openDirectHttpConnection(url);
+            return PlaintextHttpURLConnection.openDirect(url);
         }
 
         if (connectTimeoutMilliseconds > 0
@@ -171,7 +171,7 @@ public final class CronetTransport {
 
         return new CronetFallbackHttpURLConnection(
                 connection,
-                openDirectHttpConnection(url),
+                PlaintextHttpURLConnection.openDirect(url),
                 ex -> Logger.printInfo(
                         () -> "Cronet engine is unavailable; using direct HTTP fallback",
                         ex
@@ -285,6 +285,7 @@ public final class CronetTransport {
         return connection;
     }
 
+    @SuppressWarnings("BooleanMethodIsAlwaysInverted")
     private static boolean isUsableEngine(CronetEngine engine) {
         if (engine == null) {
             return false;
@@ -344,16 +345,6 @@ public final class CronetTransport {
         if (mainEngineReference.get() == null) {
             mainEngineReference = new WeakReference<>(null);
         }
-    }
-
-    private static HttpURLConnection openDirectHttpConnection(URL url) throws IOException {
-        if (!"http".equalsIgnoreCase(url.getProtocol())) {
-            throw new IOException("Platform connection is restricted to plaintext HTTP");
-        }
-
-        return new PlaintextHttpURLConnection(
-                (HttpURLConnection) url.openConnection()
-        );
     }
 
     private static final class EngineRegistration {

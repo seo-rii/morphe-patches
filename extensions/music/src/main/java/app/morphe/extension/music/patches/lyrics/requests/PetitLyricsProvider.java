@@ -17,11 +17,15 @@ import org.xmlpull.v1.XmlPullParserFactory;
 import java.io.ByteArrayInputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
 import app.morphe.extension.music.patches.lyrics.model.Lyrics;
 import app.morphe.extension.music.patches.lyrics.model.LyricsLine;
@@ -30,8 +34,9 @@ import app.morphe.extension.music.patches.lyrics.model.Word;
 import app.morphe.extension.music.patches.lyrics.parsers.LRCParser;
 import app.morphe.extension.music.patches.lyrics.romanizers.ScriptDetector;
 import app.morphe.extension.shared.Logger;
-import app.morphe.extension.shared.requests.Requester;
+import app.morphe.extension.shared.utils.Bytes;
 
+@SuppressWarnings("unused")
 public final class PetitLyricsProvider implements LyricsProvider {
 
     private static final String API_URL = "https://p0.petitlyrics.com/api/GetPetitLyricsData.php";
@@ -42,9 +47,9 @@ public final class PetitLyricsProvider implements LyricsProvider {
     private static final long REQUEST_THROTTLE_MS = 500;
     private static final AtomicLong lastRequestTime = new AtomicLong(0);
 
-    private static final int TIER_UNSYNCED = 1;
-    private static final int TIER_LINE_SYNC = 2;
-    private static final int TIER_WORD_SYNC = 3;
+    static final int TIER_UNSYNCED = 1;
+    static final int TIER_LINE_SYNC = 2;
+    static final int TIER_WORD_SYNC = 3;
 
     private static final int LSY_KEY_SWITCH_FLAG_OFF = 0x19;
     private static final int LSY_PROTECTION_ID_OFF = 0x1a;
@@ -55,13 +60,52 @@ public final class PetitLyricsProvider implements LyricsProvider {
     private static final int LSY_MAX_LINES = 10_000;
     private static final int LSY_WRAP_CS = 65_536;
 
-    private static int scoreOf(Song song, TrackInfo track) {
+    /** Full-width separators split a title as they are; ASCII ones only with spaces around. */
+    private static final Pattern TITLE_SEPARATOR = Pattern.compile("\\s*[—–／〜]\\s*|\\s+[-/~]\\s+");
+
+    /**
+     * Drops the subtitles PetitLyrics does not list, such as an English title or a bracketed
+     * note after the Japanese one.
+     */
+    static String cleanTitle(String raw) {
+        String[] parts = TITLE_SEPARATOR.split(raw.trim());
+        if (parts.length < 2) {
+            return raw;
+        }
+        StringBuilder cleaned = new StringBuilder(parts[0].trim());
+        for (int i = 1; i < parts.length; i++) {
+            String tail = parts[i].trim();
+            if (!tail.isEmpty() && !isBracketed(tail) && !isPureAscii(tail)) {
+                cleaned.append(" - ").append(tail);
+            }
+        }
+        String result = cleaned.toString().trim();
+        return result.isEmpty() ? raw : result;
+    }
+
+    private static boolean isBracketed(String s) {
+        int len = s.length();
+        if (len < 2) return false;
+        char first = s.charAt(0);
+        char last = s.charAt(len - 1);
+        return (first == '(' && last == ')') || (first == '[' && last == ']');
+    }
+
+    private static boolean isPureAscii(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 0x20 || c > 0x7E) return false;
+        }
+        return true;
+    }
+
+    static int scoreOf(Song song, TrackInfo track) {
         return LyricsRequests.scoreTrackCandidate(
                 song.title, song.artist, song.durationMs / 1000, track);
     }
 
     @Nullable
-    private static String sourceUrl(@Nullable String lyricsId) {
+    static String sourceUrl(@Nullable String lyricsId) {
         if (lyricsId == null || lyricsId.trim().isEmpty()) {
             return null;
         }
@@ -69,15 +113,15 @@ public final class PetitLyricsProvider implements LyricsProvider {
     }
 
     /** Composer is a credit line, not a songwriter name. */
-    private static List<String> creditsOf(Song song) {
+    static List<String> creditsOf(Song song) {
         List<String> credits = new ArrayList<>(1);
-        addCredit(credits, "Composer", song.composer);
+        addCredit(credits, song.composer);
         return credits;
     }
 
     /** Writer names from the API are actual songwriters, not credit lines. */
     @Nullable
-    private static List<String> songwritersOf(Song song) {
+    static List<String> songwritersOf(Song song) {
         if (song.writer == null) {
             return null;
         }
@@ -91,7 +135,7 @@ public final class PetitLyricsProvider implements LyricsProvider {
         return names.isEmpty() ? null : names;
     }
 
-    private static void addCredit(List<String> credits, String label, @Nullable String value) {
+    static void addCredit(List<String> credits, @Nullable String value) {
         if (value == null) {
             return;
         }
@@ -99,12 +143,12 @@ public final class PetitLyricsProvider implements LyricsProvider {
         if (trimmed.isEmpty()) {
             return;
         }
-        credits.add(label + ": " + trimmed);
+        credits.add("Composer" + ": " + trimmed);
     }
 
     @Nullable
-    private static List<String> mergeCredits(@Nullable List<String> primary,
-                                             @Nullable List<String> secondary) {
+    static List<String> mergeCredits(@Nullable List<String> primary,
+                                     @Nullable List<String> secondary) {
         if (primary == null || primary.isEmpty()) {
             return secondary == null || secondary.isEmpty() ? null : secondary;
         }
@@ -122,7 +166,7 @@ public final class PetitLyricsProvider implements LyricsProvider {
     }
 
     @Nullable
-    private static Response parseResponse(String xml) {
+    static Response parseResponse(String xml) {
         try {
             XmlPullParser parser = XmlPullParserFactory.newInstance().newPullParser();
             parser.setInput(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)),
@@ -170,7 +214,8 @@ public final class PetitLyricsProvider implements LyricsProvider {
                                 case "duration" -> {
                                     try {
                                         current.durationMs = Long.parseLong(value.trim());
-                                    } catch (NumberFormatException ignored) {
+                                    } catch (NumberFormatException ex) {
+                                        Logger.printDebug(() -> "parseResponse failure", ex);
                                         current.durationMs = 0;
                                     }
                                 }
@@ -198,7 +243,7 @@ public final class PetitLyricsProvider implements LyricsProvider {
         }
     }
 
-    private static int classifyPayload(byte[] raw) {
+    static int classifyPayload(byte[] raw) {
         byte[] root = xmlRootPrefix(raw);
         if (root.length >= 4 && root[0] == '<' && root[1] == 'w' && root[2] == 's'
                 && root[3] == 'y') {
@@ -210,7 +255,7 @@ public final class PetitLyricsProvider implements LyricsProvider {
         return TIER_UNSYNCED;
     }
 
-    private static byte[] xmlRootPrefix(byte[] raw) {
+    static byte[] xmlRootPrefix(byte[] raw) {
         int i = 0;
         if (raw.length >= 3 && (raw[0] & 0xFF) == 0xEF && (raw[1] & 0xFF) == 0xBB
                 && (raw[2] & 0xFF) == 0xBF) {
@@ -223,7 +268,7 @@ public final class PetitLyricsProvider implements LyricsProvider {
                 continue;
             }
             if (i + 1 < raw.length && raw[i] == '<' && raw[i + 1] == '?') {
-                int end = indexOf(raw, "?>".getBytes(StandardCharsets.US_ASCII), i);
+                int end = Bytes.indexOf(raw, "?>".getBytes(StandardCharsets.US_ASCII), i);
                 if (end < 0) {
                     break;
                 }
@@ -232,7 +277,7 @@ public final class PetitLyricsProvider implements LyricsProvider {
             }
             if (i + 3 < raw.length && raw[i] == '<' && raw[i + 1] == '!'
                     && raw[i + 2] == '-' && raw[i + 3] == '-') {
-                int end = indexOf(raw, "-->".getBytes(StandardCharsets.US_ASCII), i);
+                int end = Bytes.indexOf(raw, "-->".getBytes(StandardCharsets.US_ASCII), i);
                 if (end < 0) {
                     break;
                 }
@@ -246,20 +291,7 @@ public final class PetitLyricsProvider implements LyricsProvider {
         return rest;
     }
 
-    private static int indexOf(byte[] haystack, byte[] needle, int from) {
-        outer:
-        for (int i = from; i <= haystack.length - needle.length; i++) {
-            for (int j = 0; j < needle.length; j++) {
-                if (haystack[i + j] != needle[j]) {
-                    continue outer;
-                }
-            }
-            return i;
-        }
-        return -1;
-    }
-
-    private static boolean containsNul(byte[] raw) {
+    static boolean containsNul(byte[] raw) {
         for (byte b : raw) {
             if (b == 0) {
                 return true;
@@ -268,16 +300,18 @@ public final class PetitLyricsProvider implements LyricsProvider {
         return false;
     }
 
-    private static boolean isValidUtf8(byte[] raw) {
+    static boolean isValidUtf8(byte[] raw) {
         try {
-            StandardCharsets.UTF_8.decode(java.nio.ByteBuffer.wrap(raw));
+            // The decoder rejects malformed text, but Charset.decode() replaces it.
+            StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(raw));
             return true;
-        } catch (Exception ex) {
+        } catch (CharacterCodingException ex) {
+            // Expected for the binary line timings.
             return false;
         }
     }
 
-    private static boolean isWhitespaceToken(@Nullable String s) {
+    static boolean isWhitespaceToken(@Nullable String s) {
         if (s == null || s.isEmpty()) return true;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
@@ -288,15 +322,15 @@ public final class PetitLyricsProvider implements LyricsProvider {
         return true;
     }
 
-    private static boolean hasOpen(@Nullable String s) {
+    static boolean hasOpen(@Nullable String s) {
         return s != null && (s.contains("(") || s.contains("（") || s.contains("["));
     }
 
-    private static boolean hasClose(@Nullable String s) {
+    static boolean hasClose(@Nullable String s) {
         return s != null && (s.contains(")") || s.contains("）") || s.contains("]"));
     }
 
-    private static int indexOfAny(@Nullable String s, String chars) {
+    static int indexOfAny(@Nullable String s, String chars) {
         if (s == null) return -1;
         for (int i = 0; i < s.length(); i++) {
             if (chars.indexOf(s.charAt(i)) >= 0) return i;
@@ -304,7 +338,7 @@ public final class PetitLyricsProvider implements LyricsProvider {
         return -1;
     }
 
-    private static int lastIndexOfAny(@Nullable String s, String chars) {
+    static int lastIndexOfAny(@Nullable String s, String chars) {
         if (s == null) return -1;
         for (int i = s.length() - 1; i >= 0; i--) {
             if (chars.indexOf(s.charAt(i)) >= 0) return i;
@@ -312,7 +346,7 @@ public final class PetitLyricsProvider implements LyricsProvider {
         return -1;
     }
 
-    private static void addSanitizedLine(List<LyricsLine> lines, String text, List<Word> words, boolean isBg) {
+    static void addSanitizedLine(List<LyricsLine> lines, String text, List<Word> words, boolean isBg) {
         if (text.isEmpty() || words.isEmpty()) {
             return;
         }
@@ -328,7 +362,7 @@ public final class PetitLyricsProvider implements LyricsProvider {
                 if ("(".equals(ft) || "（".equals(ft) || "[".equals(ft)) {
                     words.remove(0);
                 } else if (ft.startsWith("(") || ft.startsWith("（") || ft.startsWith("[")) {
-                    words.set(0, new Word(first.startMs(), first.endMs(), ft.substring(1).trim(), first.romaji(), first.endsWithSpace(), first.ruby()));
+                    words.set(0, first.withText(ft.substring(1).trim()));
                 }
             }
             if (!words.isEmpty()) {
@@ -338,7 +372,7 @@ public final class PetitLyricsProvider implements LyricsProvider {
                 if (")".equals(lt) || "）".equals(lt) || "]".equals(lt)) {
                     words.remove(lastIdx);
                 } else if (lt.endsWith(")") || lt.endsWith("）") || lt.endsWith("]")) {
-                    words.set(lastIdx, new Word(last.startMs(), last.endMs(), lt.substring(0, lt.length() - 1).trim(), last.romaji(), last.endsWithSpace(), last.ruby()));
+                    words.set(lastIdx, last.withText(lt.substring(0, lt.length() - 1).trim()));
                 }
             }
         }
@@ -353,7 +387,29 @@ public final class PetitLyricsProvider implements LyricsProvider {
         lines.add(new LyricsLine(start, endMs, text, new ArrayList<>(words), null, false, isBg, null));
     }
 
-    private static List<LyricsLine> parseWsy(byte[] payload) {
+    private static int indexOfWord(List<Word> words, Predicate<String> condition) {
+        for (int i = 0; i < words.size(); i++) {
+            if (condition.test(words.get(i).text())) return i;
+        }
+        return -1;
+    }
+
+    /**
+     * Adds a line with a second vocal as two lines.
+     *
+     * @param splitIndex        Index of the first word of the second part. At least 1.
+     * @param firstIsBackground If the first part is the second vocal, and not the second part.
+     */
+    private static void addSplitLine(List<LyricsLine> lines, List<Word> words, int splitIndex,
+                                     String firstText, String secondText, boolean firstIsBackground) {
+        List<Word> firstWords = new ArrayList<>(words.subList(0, splitIndex));
+        firstWords.set(splitIndex - 1, firstWords.get(splitIndex - 1).withEndsWithSpace(false));
+        List<Word> secondWords = new ArrayList<>(words.subList(splitIndex, words.size()));
+        addSanitizedLine(lines, firstText.trim(), firstWords, firstIsBackground);
+        addSanitizedLine(lines, secondText.trim(), secondWords, !firstIsBackground);
+    }
+
+    static List<LyricsLine> parseWsy(byte[] payload) {
         try {
             XmlPullParser parser = XmlPullParserFactory.newInstance().newPullParser();
             parser.setInput(new ByteArrayInputStream(payload), "UTF-8");
@@ -427,8 +483,7 @@ public final class PetitLyricsProvider implements LyricsProvider {
                                 if (isWhitespaceToken(s)) {
                                     if (!mergedWords.isEmpty()) {
                                         Word prev = mergedWords.get(mergedWords.size() - 1);
-                                        mergedWords.set(mergedWords.size() - 1, new Word(
-                                                prev.startMs(), prev.endMs(), prev.text(), prev.romaji(), true, prev.ruby()));
+                                        mergedWords.set(mergedWords.size() - 1, prev.withEndsWithSpace(true));
                                     }
                                     continue;
                                 }
@@ -436,7 +491,7 @@ public final class PetitLyricsProvider implements LyricsProvider {
                                 boolean canMerge = false;
                                 if (!mergedWords.isEmpty()) {
                                     Word prev = mergedWords.get(mergedWords.size() - 1);
-                                    if (!prev.endsWithSpace() && !ScriptDetector.containsCjk(s) && !ScriptDetector.containsCjk(prev.text())) {
+                                    if (!prev.endsWithSpace() && !ScriptDetector.containsUnspaced(s) && !ScriptDetector.containsUnspaced(prev.text())) {
                                         canMerge = true;
                                     }
                                 }
@@ -502,24 +557,12 @@ public final class PetitLyricsProvider implements LyricsProvider {
                             i += 2;
                             continue;
                         } else {
-                            int splitWi = -1;
-                            for (int wi = 0; wi < words.size(); wi++) {
-                                if (hasOpen(words.get(wi).text())) {
-                                    splitWi = wi;
-                                    break;
-                                }
-                            }
+                            final int splitWi = indexOfWord(words, PetitLyricsProvider::hasOpen);
                             if (splitWi > 0) {
-                                List<Word> mainWords = new ArrayList<>(words.subList(0, splitWi));
-                                Word lastMain = mainWords.get(mainWords.size() - 1);
-                                mainWords.set(mainWords.size() - 1, new Word(
-                                        lastMain.startMs(), lastMain.endMs(), lastMain.text(), lastMain.romaji(), false, lastMain.ruby()));
-                                List<Word> secWords = new ArrayList<>(words.subList(splitWi, words.size()));
-                                secWords.addAll(nxtWords);
-                                String mainText = (pPos > 0 ? text.substring(0, pPos) : text).trim();
-                                String secText = ((pPos >= 0 ? text.substring(pPos) : "") + " " + nxt.text).trim();
-                                addSanitizedLine(lines, mainText, mainWords, false);
-                                addSanitizedLine(lines, secText, secWords, true);
+                                words.addAll(nxtWords);
+                                String mainText = pPos > 0 ? text.substring(0, pPos) : text;
+                                String secText = (pPos >= 0 ? text.substring(pPos) : "") + " " + nxt.text;
+                                addSplitLine(lines, words, splitWi, mainText, secText, false);
                                 i += 2;
                                 continue;
                             }
@@ -531,44 +574,17 @@ public final class PetitLyricsProvider implements LyricsProvider {
                 int pOpen = indexOfAny(text, "(（[");
                 int pClose = lastIndexOfAny(text, ")）]");
                 if (pOpen > 0 && pClose > pOpen && pClose >= text.length() - 2) {
-                    int splitWi = -1;
-                    for (int wi = 0; wi < words.size(); wi++) {
-                        if (hasOpen(words.get(wi).text())) {
-                            splitWi = wi;
-                            break;
-                        }
-                    }
+                    final int splitWi = indexOfWord(words, PetitLyricsProvider::hasOpen);
                     if (splitWi > 0) {
-                        List<Word> mainWords = new ArrayList<>(words.subList(0, splitWi));
-                        Word lastMain = mainWords.get(mainWords.size() - 1);
-                        mainWords.set(mainWords.size() - 1, new Word(
-                                lastMain.startMs(), lastMain.endMs(), lastMain.text(), lastMain.romaji(), false, lastMain.ruby()));
-                        List<Word> secWords = new ArrayList<>(words.subList(splitWi, words.size()));
-                        String mainText = text.substring(0, pOpen).trim();
-                        String secText = text.substring(pOpen).trim();
-                        addSanitizedLine(lines, mainText, mainWords, false);
-                        addSanitizedLine(lines, secText, secWords, true);
+                        addSplitLine(lines, words, splitWi, text.substring(0, pOpen), text.substring(pOpen), false);
                         i++;
                         continue;
                     }
                 } else if (pOpen == 0 && 0 < pClose && pClose < text.length() - 2) {
-                    int splitWi = -1;
-                    for (int wi = 0; wi < words.size(); wi++) {
-                        if (hasClose(words.get(wi).text())) {
-                            splitWi = wi + 1;
-                            break;
-                        }
-                    }
+                    final int splitWi = indexOfWord(words, PetitLyricsProvider::hasClose) + 1;
                     if (splitWi > 0 && splitWi < words.size()) {
-                        List<Word> secWords = new ArrayList<>(words.subList(0, splitWi));
-                        Word lastSec = secWords.get(secWords.size() - 1);
-                        secWords.set(secWords.size() - 1, new Word(
-                                lastSec.startMs(), lastSec.endMs(), lastSec.text(), lastSec.romaji(), false, lastSec.ruby()));
-                        List<Word> mainWords = new ArrayList<>(words.subList(splitWi, words.size()));
-                        String secText = text.substring(0, pClose + 1).trim();
-                        String mainText = text.substring(pClose + 1).trim();
-                        addSanitizedLine(lines, secText, secWords, true);
-                        addSanitizedLine(lines, mainText, mainWords, false);
+                        addSplitLine(lines, words, splitWi,
+                                text.substring(0, pClose + 1), text.substring(pClose + 1), true);
                         i++;
                         continue;
                     }
@@ -588,15 +604,16 @@ public final class PetitLyricsProvider implements LyricsProvider {
         }
     }
 
-    private static long parseLong(String value) {
+    static long parseLong(String value) {
         try {
             return Long.parseLong(value.trim());
-        } catch (Exception ex) {
+        } catch (NumberFormatException ex) {
+            Logger.printDebug(() -> "PetitLyrics time is not a number", ex);
             return 0;
         }
     }
 
-    private static List<Long> decodeLsyTimings(byte[] raw) {
+    static List<Long> decodeLsyTimings(byte[] raw) {
         if (raw.length < LSY_MIN_HEADER_LEN) {
             return List.of();
         }
@@ -634,22 +651,21 @@ public final class PetitLyricsProvider implements LyricsProvider {
         return out;
     }
 
-    private static int deriveLsyKey(int protectionId, boolean switchFlag) {
+    static int deriveLsyKey(int protectionId, boolean switchFlag) {
         if (!switchFlag) {
             return protectionId;
         }
-        int k = protectionId;
-        return (k & 0x0003)
-                | ((k & 0x000c) << 2)
-                | ((k & 0x0030) >> 2)
-                | ((k & 0x00c0) << 2)
-                | ((k & 0x0300) >> 2)
-                | ((k & 0x0c00) << 2)
-                | ((k & 0x3000) >> 2)
-                | (k & 0xc000);
+        return (protectionId & 0x0003)
+                | ((protectionId & 0x000c) << 2)
+                | ((protectionId & 0x0030) >> 2)
+                | ((protectionId & 0x00c0) << 2)
+                | ((protectionId & 0x0300) >> 2)
+                | ((protectionId & 0x0c00) << 2)
+                | ((protectionId & 0x3000) >> 2)
+                | (protectionId & 0xc000);
     }
 
-    private static List<LyricsLine> zipLineSync(List<Long> timingsCs, String text) {
+    static List<LyricsLine> zipLineSync(List<Long> timingsCs, String text) {
         String normalized = text.replace("\r\n", "\n");
         String[] rows = normalized.split("\n", -1);
         int count = rows.length;
@@ -688,7 +704,7 @@ public final class PetitLyricsProvider implements LyricsProvider {
         return lines;
     }
 
-    private static String buildLrc(List<LyricsLine> lines) {
+    static String buildLrc(List<LyricsLine> lines) {
         StringBuilder sb = new StringBuilder(50 * lines.size());
         for (LyricsLine line : lines) {
             sb.append(LRCParser.formatLine(line))
@@ -697,20 +713,12 @@ public final class PetitLyricsProvider implements LyricsProvider {
         return sb.toString();
     }
 
-    private static String toUtf8(byte[] payload) {
-        try {
-            return new String(payload, StandardCharsets.UTF_8).trim();
-        } catch (Exception ex) {
-            return "";
-        }
+    static String toUtf8(byte[] payload) {
+        return toUtf8Raw(payload).trim();
     }
 
-    private static String toUtf8Raw(byte[] payload) {
-        try {
-            return new String(payload, StandardCharsets.UTF_8);
-        } catch (Exception ex) {
-            return "";
-        }
+    static String toUtf8Raw(byte[] payload) {
+        return new String(payload, StandardCharsets.UTF_8);
     }
 
     @Override
@@ -720,7 +728,7 @@ public final class PetitLyricsProvider implements LyricsProvider {
 
     @Nullable
     @Override
-    public FetchResult fetch(TrackInfo track) throws Exception {
+    public FetchResult fetch(TrackInfo track) {
         Stash stash = new Stash();
 
         collectTier(track, TIER_WORD_SYNC, stash);
@@ -775,18 +783,7 @@ public final class PetitLyricsProvider implements LyricsProvider {
         if (response == null || response.songs.isEmpty()) {
             return;
         }
-        List<Song> sorted = new ArrayList<>(response.songs);
-        sorted.sort((a, b) -> Integer.compare(scoreOf(b, track), scoreOf(a, track)));
-        List<Song> gated = new ArrayList<>();
-        for (Song song : sorted) {
-            if (scoreOf(song, track) >= LyricsRequests.SOFT_MIN) {
-                gated.add(song);
-            }
-        }
-        if (gated.isEmpty() && !sorted.isEmpty()) {
-            gated.add(sorted.get(0));
-        }
-        sorted = gated;
+        List<Song> sorted = LyricsRequests.rankCandidates(response.songs, song -> scoreOf(song, track));
 
         if (stash.creditLines == null || stash.songwriters == null) {
             for (Song song : sorted) {
@@ -963,17 +960,17 @@ public final class PetitLyricsProvider implements LyricsProvider {
     private Response request(TrackInfo track, int lyricsType) throws Exception {
         LyricsRequests.throttle(lastRequestTime, REQUEST_THROTTLE_MS);
 
+        String title = cleanTitle(track.title());
         String form = "clientAppId=" + LyricsRequests.encode(CLIENT_APP_ID) +
                 "&terminalType=" + LyricsRequests.encode(TERMINAL_TYPE) +
                 "&lyricsType=" + lyricsType +
-                "&key_title=" + LyricsRequests.encode(track.title()) +
+                "&key_title=" + LyricsRequests.encode(title) +
                 "&key_artist=" + LyricsRequests.encode(track.artist()) +
                 "&key_album=" + LyricsRequests.encode(track.album());
 
-        var connection = LyricsRequests.postForm(API_URL, form);
-        int httpCode = connection.getResponseCode();
-        if (httpCode != Requester.HTTP_STATUS_CODE_SUCCESS) {
-            LyricsRequests.logFailure(name(), connection);
+        var connection = LyricsRequests.postForm(API_URL, form,
+                Map.of("User-Agent", LyricsRequests.CHROME_DESKTOP_USER_AGENT));
+        if (LyricsRequests.hasFailed(name(), connection)) {
             return null;
         }
 

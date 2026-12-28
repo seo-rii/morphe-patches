@@ -1,6 +1,7 @@
 /*
  * Copyright 2026 Morphe.
  * https://github.com/MorpheApp/morphe-patches/pull/4316
+ * https://github.com/MorpheApp/morphe-patches/pull/6439
  *
  * See the included NOTICE file for GPLv3 Section 7 terms that apply to this code.
  */
@@ -17,12 +18,15 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.Locale;
 
+import app.morphe.extension.shared.utils.HashUtils;
+
 /**
  * The body of a SABR media request (VideoPlaybackAbrRequest), which the app makes for itself
  * even when it plays the streams of another client.
  */
 public final class SabrRequestBody {
-    // VideoPlaybackAbrRequest.streamerContext.
+    // VideoPlaybackAbrRequest.videoPlaybackUstreamerConfig and VideoPlaybackAbrRequest.streamerContext.
+    static final int REQUEST_USTREAMER_CONFIG_FIELD = 5;
     static final int REQUEST_STREAMER_CONTEXT_FIELD = 19;
     // StreamerContext.clientInfo and StreamerContext.poToken.
     static final int STREAMER_CONTEXT_CLIENT_INFO_FIELD = 1;
@@ -45,11 +49,12 @@ public final class SabrRequestBody {
      * The client of the media requests, with only what the stream url already tells the server.
      * The app would otherwise name itself and the device it runs on.
      */
+    @SuppressWarnings("SameParameterValue")
     static byte[] buildClientInfo(ClientType client, Locale locale) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         CodedOutputStream output = CodedOutputStream.newInstance(bytes);
         output.writeInt32(CLIENT_INFO_CLIENT_NAME_FIELD, client.id);
-        output.writeString(CLIENT_INFO_CLIENT_VERSION_FIELD, client.clientVersion);
+        output.writeString(CLIENT_INFO_CLIENT_VERSION_FIELD, client.getClientVersion());
         String language = locale.getLanguage();
         if (!language.isEmpty()) {
             output.writeString(CLIENT_INFO_HL_FIELD, language);
@@ -67,6 +72,20 @@ public final class SabrRequestBody {
      * The other fields are kept as they are.
      */
     static byte[] replaceClientInfo(byte[] body, byte[] clientInfo) throws IOException {
+        return replaceClientInfo(body, clientInfo, null, null, null);
+    }
+
+    /**
+     * Replaces the client of the request, and the PoToken of the app with the PoToken of the client.
+     * The other fields are kept as they are.
+     *
+     * @param poToken         PoToken of the client, or null if the client has none.
+     * @param sabrContexts    SABR contexts the request must send back, or null if the client has none.
+     * @param ustreamerConfig Streaming config of the session of the client, or null to keep the one of the app.
+     */
+    static byte[] replaceClientInfo(byte[] body, byte[] clientInfo, @Nullable byte[] poToken,
+                                    @Nullable SabrContexts.ToSend sabrContexts,
+                                    @Nullable byte[] ustreamerConfig) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream(body.length + clientInfo.length);
         CodedOutputStream output = CodedOutputStream.newInstance(bytes);
         CodedInputStream input = CodedInputStream.newInstance(body);
@@ -78,7 +97,10 @@ public final class SabrRequestBody {
             }
             if (isMessageField(tag, REQUEST_STREAMER_CONTEXT_FIELD)) {
                 output.writeByteArray(REQUEST_STREAMER_CONTEXT_FIELD,
-                        replaceStreamerContextClient(input.readByteArray(), clientInfo));
+                        replaceStreamerContextClient(input.readByteArray(), clientInfo, poToken, sabrContexts));
+            } else if (ustreamerConfig != null && isMessageField(tag, REQUEST_USTREAMER_CONFIG_FIELD)) {
+                input.skipField(tag);
+                output.writeByteArray(REQUEST_USTREAMER_CONFIG_FIELD, ustreamerConfig);
             } else {
                 copyField(body, start, input, tag, output);
             }
@@ -87,7 +109,9 @@ public final class SabrRequestBody {
         return bytes.toByteArray();
     }
 
-    private static byte[] replaceStreamerContextClient(byte[] streamerContext, byte[] clientInfo) throws IOException {
+    private static byte[] replaceStreamerContextClient(byte[] streamerContext, byte[] clientInfo,
+                                                       @Nullable byte[] poToken,
+                                                       @Nullable SabrContexts.ToSend sabrContexts) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream(streamerContext.length + clientInfo.length);
         CodedOutputStream output = CodedOutputStream.newInstance(bytes);
         CodedInputStream input = CodedInputStream.newInstance(streamerContext);
@@ -105,7 +129,9 @@ public final class SabrRequestBody {
                     output.writeByteArray(STREAMER_CONTEXT_CLIENT_INFO_FIELD, clientInfo);
                     clientInfoWritten = true;
                 }
-            } else if (field == STREAMER_CONTEXT_PO_TOKEN_FIELD) {
+            } else if (field == STREAMER_CONTEXT_PO_TOKEN_FIELD
+                    || (sabrContexts != null && (field == SabrContexts.STREAMER_CONTEXT_SABR_CONTEXTS_FIELD
+                    || field == SabrContexts.STREAMER_CONTEXT_UNSENT_SABR_CONTEXTS_FIELD))) {
                 input.skipField(tag);
             } else {
                 copyField(streamerContext, start, input, tag, output);
@@ -113,6 +139,17 @@ public final class SabrRequestBody {
         }
         if (!clientInfoWritten) {
             output.writeByteArray(STREAMER_CONTEXT_CLIENT_INFO_FIELD, clientInfo);
+        }
+        if (poToken != null) {
+            output.writeByteArray(STREAMER_CONTEXT_PO_TOKEN_FIELD, poToken);
+        }
+        if (sabrContexts != null) {
+            for (byte[] sabrContext : sabrContexts.contexts()) {
+                output.writeByteArray(SabrContexts.STREAMER_CONTEXT_SABR_CONTEXTS_FIELD, sabrContext);
+            }
+            for (int type : sabrContexts.unsentTypes()) {
+                output.writeInt32(SabrContexts.STREAMER_CONTEXT_UNSENT_SABR_CONTEXTS_FIELD, type);
+            }
         }
         output.flush();
         return bytes.toByteArray();
@@ -134,15 +171,54 @@ public final class SabrRequestBody {
                 && WireFormat.getTagWireType(tag) == WireFormat.WIRETYPE_LENGTH_DELIMITED;
     }
 
-    @Nullable
-    static byte[] readMessageField(byte[] message, int field) throws IOException {
+    /**
+     * Describes the layout of a body that could not be read, without the content of its fields.
+     * Each field is logged as number:wireType, with the length of length delimited fields,
+     * and the fields of the streamer context are logged the same way.
+     * If the body is not a message, it shows where reading stopped and the bytes there.
+     */
+    static String describeFields(byte[] body) {
+        StringBuilder builder = new StringBuilder("body bytes: ").append(body.length)
+                .append(", start: ").append(HashUtils.toHex(body, 0, Math.min(body.length, 16)))
+                .append(", fields:");
+        appendFields(builder, body, true);
+        return builder.toString();
+    }
+
+    private static void appendFields(StringBuilder builder, byte[] message, boolean isRequest) {
+        final int maxFields = 40;
         CodedInputStream input = CodedInputStream.newInstance(message);
-        for (int tag; (tag = input.readTag()) != 0; ) {
-            if (isMessageField(tag, field)) {
-                return input.readByteArray();
+        int start = 0;
+        try {
+            for (int count = 0; ; count++) {
+                start = input.getTotalBytesRead();
+                final int tag = input.readTag();
+                if (tag == 0) {
+                    return;
+                }
+                if (count == maxFields) {
+                    builder.append(" ...");
+                    return;
+                }
+                final int field = WireFormat.getTagFieldNumber(tag);
+                final int wireType = WireFormat.getTagWireType(tag);
+                builder.append(' ').append(field).append(':').append(wireType);
+                if (wireType == WireFormat.WIRETYPE_LENGTH_DELIMITED) {
+                    byte[] value = input.readByteArray();
+                    builder.append('(').append(value.length).append(')');
+                    if (isRequest && field == REQUEST_STREAMER_CONTEXT_FIELD) {
+                        builder.append('{');
+                        appendFields(builder, value, false);
+                        builder.append(" }");
+                    }
+                } else {
+                    input.skipField(tag);
+                }
             }
-            input.skipField(tag);
+        } catch (IOException ex) {
+            builder.append(" unreadable at offset ").append(start)
+                    .append(" (").append(ex.getMessage()).append("), bytes there: ")
+                    .append(HashUtils.toHex(message, start, Math.min(message.length, start + 8)));
         }
-        return null;
     }
 }

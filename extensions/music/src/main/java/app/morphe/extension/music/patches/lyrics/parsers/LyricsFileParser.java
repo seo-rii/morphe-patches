@@ -15,10 +15,13 @@ import java.util.List;
 import java.util.Map;
 
 import app.morphe.extension.music.patches.lyrics.model.Lyrics;
+import app.morphe.extension.music.patches.lyrics.model.LyricsFilterDefaults;
 import app.morphe.extension.music.patches.lyrics.model.LyricsLine;
+import app.morphe.extension.music.patches.lyrics.model.MiniLyricsTimeline;
 import app.morphe.extension.music.patches.lyrics.model.Word;
 import app.morphe.extension.music.patches.lyrics.utils.TextTrim;
 import app.morphe.extension.shared.Logger;
+import app.morphe.extension.shared.Utils;
 
 public final class LyricsFileParser {
 
@@ -88,10 +91,11 @@ public final class LyricsFileParser {
 
         List<String> creditLinesOut = creditLines.isEmpty() ? null : creditLines;
 
-        if (instrumental) {
-            return parsedLines.isEmpty()
-                    ? Lyrics.NOT_FOUND
-                    : fileLyrics(parsedLines, providerName, true, creditLinesOut, yaml, sourceUrl);
+        // A file with lyrics that is marked by mistake keeps its lyrics.
+        if (instrumental && (parsedLines.isEmpty()
+                || LyricsFilterDefaults.LYRICS_SHOW_INSTRUMENTAL.get() && parsedLines.stream()
+                .allMatch(line -> MiniLyricsTimeline.isInstrumentalMarker(line.text())))) {
+            return Lyrics.INSTRUMENTAL;
         }
 
         boolean synced = parsedLines.stream()
@@ -138,7 +142,7 @@ public final class LyricsFileParser {
                 String wordString = wordText instanceof String ? (String) wordText : "";
                 long start = asLong(wordMap.get("start_ms"));
                 // A word with no start of its own has nothing to be lit by, and the ends its
-                // neighbours lend it would be counted off a number that is not a time. The
+                // neighbors lend it would be counted off a number that is not a time. The
                 // line keeps its own timing and is sung in one go instead. The text is rebuilt
                 // from the words below, so the words are only given up after that has happened.
                 if (start < 0) {
@@ -157,8 +161,7 @@ public final class LyricsFileParser {
                 if (wordText.isEmpty()) {
                     continue;
                 }
-                //noinspection SizeReplaceableByIsEmpty
-                if (builder.length() > 0) {
+                if (Utils.isNotEmpty(builder)) {
                     builder.append(' ');
                 }
                 builder.append(wordText);
@@ -281,8 +284,7 @@ public final class LyricsFileParser {
             if (indentOf(line) <= indent) {
                 break;
             }
-            //noinspection SizeReplaceableByIsEmpty
-            if (builder.length() > 0) {
+            if (Utils.isNotEmpty(builder)) {
                 builder.append('\n');
             }
             int strip = Math.min(base, line.length());

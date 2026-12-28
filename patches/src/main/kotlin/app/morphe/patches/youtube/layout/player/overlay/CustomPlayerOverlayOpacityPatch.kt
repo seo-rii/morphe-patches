@@ -3,7 +3,7 @@ package app.morphe.patches.youtube.layout.player.overlay
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.patch.patch
-import app.morphe.patches.shared.misc.settings.preference.NonInteractivePreference
+import app.morphe.patches.shared.misc.settings.preference.seekBarPreference
 import app.morphe.patches.youtube.layout.buttons.overlay.addPlayerOverlayPreferences
 import app.morphe.patches.youtube.layout.buttons.overlay.playerOverlayButtonsSettingsPatch
 import app.morphe.patches.youtube.misc.settings.settingsPatch
@@ -13,7 +13,6 @@ import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 private const val EXTENSION_CLASS =
     "Lapp/morphe/extension/youtube/patches/CustomPlayerOverlayOpacityPatch;"
 
-@Suppress("unused")
 val customPlayerOverlayOpacityPatch = patch(
     name = "Custom player overlay opacity",
     description = "Adds an option to change the opacity of the video player background when player controls are visible.",
@@ -26,10 +25,7 @@ val customPlayerOverlayOpacityPatch = patch(
 
     execute {
         addPlayerOverlayPreferences(
-            NonInteractivePreference(
-                key = "morphe_player_overlay_opacity",
-                tag = "app.morphe.extension.shared.settings.preference.SeekBarPreference",
-            )
+            seekBarPreference("morphe_player_overlay_opacity", summaryKey = "morphe_opacity_summary")
         )
 
         CreatePlayerOverviewFingerprint.let {

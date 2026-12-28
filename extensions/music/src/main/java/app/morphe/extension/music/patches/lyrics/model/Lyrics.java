@@ -9,6 +9,7 @@ package app.morphe.extension.music.patches.lyrics.model;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import app.morphe.extension.music.patches.lyrics.LyricsMatch;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -51,6 +52,9 @@ public record Lyrics(List<LyricsLine> lines, String providerName, boolean synced
     /** Marker for a track that was looked up successfully but has no lyrics anywhere. */
     public static final Lyrics NOT_FOUND = new Lyrics(Collections.emptyList(), "", false,
             null, null, null, null, null, null, null, null, null);
+    /** Marker for a track confirmed to have no vocals, as opposed to none found. */
+    public static final Lyrics INSTRUMENTAL = new Lyrics(Collections.emptyList(), "", false,
+            null, null, null, null, null, null, null, null, null);
     public static final String CAPTIONS_PROVIDER = "Captions";
 
     /** Every provider but Genius ships no description, so most call sites keep the shorter form. */
@@ -84,6 +88,7 @@ public record Lyrics(List<LyricsLine> lines, String providerName, boolean synced
     public Lyrics {
         lines = Collections.unmodifiableList(lines);
         romanization = (romanization == null) ? null : Collections.unmodifiableList(romanization);
+        providerName = LyricsMatch.formatProviderName(providerName);
         translations = (translations == null) ? null : unmodifiableTranslations(translations);
         romanizations = (romanizations == null) ? null : unmodifiableTranslations(romanizations);
         credits = (credits == null) ? null : Collections.unmodifiableList(credits);
@@ -127,11 +132,15 @@ public record Lyrics(List<LyricsLine> lines, String providerName, boolean synced
                 Word w = words.get(j);
                 // A negative time is not a small time, it is the absence of one.
                 final boolean untimed = w.startMs() < 0 || w.endMs() < 0;
+                // Only a missing start or one well before the line is replaced; any other
+                // repair keeps the word where it starts and only fixes its end.
+                final boolean badStart = w.startMs() < 0
+                        || (w.startMs() > 0 && lineStart > 0 && w.startMs() < lineStart - 500);
                 final boolean anomalous = untimed
+                        || badStart
                         || (w.startMs() == 0 && lineStart > 0)
                         || (w.endMs() == 0 && w.startMs() > 0)
-                        || (w.startMs() > 0 && w.startMs() == w.endMs())
-                        || (w.startMs() > 0 && w.startMs() < lineStart - 500);
+                        || (w.startMs() > 0 && w.startMs() == w.endMs());
 
                 if (!anomalous) {
                     prevEnd = Math.max(w.endMs(), w.startMs());
@@ -141,7 +150,7 @@ public record Lyrics(List<LyricsLine> lines, String providerName, boolean synced
 
                 // Repairing off a line that is not timed either would build the timings out of
                 // numbers that were never times, so the words go and the line is sung in one go.
-                if (untimed && lineStart <= 0) {
+                if (untimed && lineStart < 0) {
                     unsalvageable = true;
                     break;
                 }
@@ -160,10 +169,12 @@ public record Lyrics(List<LyricsLine> lines, String providerName, boolean synced
                             ? lineEnd : prevEnd + 800;
                 }
 
-                long newStart = Math.max(prevEnd, lineStart > 0 ? lineStart : 0);
+                final long newStart = badStart
+                        ? Math.max(prevEnd, lineStart > 0 ? lineStart : 0)
+                        : Math.max(prevEnd, w.startMs());
                 long newEnd = nextStart;
                 if (newEnd <= newStart) {
-                    newEnd = newStart + 50;
+                    newEnd = newStart + (w.endMs() > w.startMs() ? (w.endMs() - w.startMs()) : 50);
                 }
                 if (newEnd - newStart < 50) {
                     newEnd = newStart + 50;
@@ -176,13 +187,9 @@ public record Lyrics(List<LyricsLine> lines, String providerName, boolean synced
             }
 
             if (unsalvageable) {
-                out.set(i, new LyricsLine(line.startTimeMs(), line.endTimeMs(),
-                        line.text(), List.of(), line.agentId(), line.isDuet(),
-                        line.isBG(), line.songPart()));
+                out.set(i, line.withWords(List.of()));
             } else if (changed) {
-                out.set(i, new LyricsLine(line.startTimeMs(), line.endTimeMs(),
-                        line.text(), List.of(fixed), line.agentId(), line.isDuet(),
-                        line.isBG(), line.songPart()));
+                out.set(i, line.withWords(List.of(fixed)));
             }
         }
         return Collections.unmodifiableList(out);
@@ -198,10 +205,16 @@ public record Lyrics(List<LyricsLine> lines, String providerName, boolean synced
             List<Word> words = line.words();
             final int lastIdx = words.size() - 1;
             Word lastWord = words.get(lastIdx);
+            // A line end at or before the last word's start is not an end for that word.
+            final boolean lineEndUsable = line.endTimeMs() != LyricsLine.NO_TIME
+                    && line.endTimeMs() > lastWord.startMs();
             long effectiveEnd = lastWord.endMs();
+            if (effectiveEnd == LyricsLine.NO_TIME || effectiveEnd <= lastWord.startMs()) {
+                effectiveEnd = lineEndUsable ? line.endTimeMs() : lastWord.startMs() + 800L;
+            }
             long nextStart = LyricsLine.NO_TIME;
             for (int j = i + 1; j < size; j++) {
-                final LyricsLine candidate = out.get(j);
+                LyricsLine candidate = out.get(j);
                 if (candidate.isBG()) {
                     continue;
                 }
@@ -212,13 +225,12 @@ public record Lyrics(List<LyricsLine> lines, String providerName, boolean synced
                 effectiveEnd = Math.min(effectiveEnd, nextStart);
             }
             // Also respect the line's own endTimeMs if set.
-            if (line.endTimeMs() != LyricsLine.NO_TIME) {
+            if (lineEndUsable) {
                 effectiveEnd = Math.min(effectiveEnd, line.endTimeMs());
             }
             // The floor keeps the last word on screen, but it must not reach into the next
             // line: ranges crossing a line boundary chain the karaoke highlight over several
-            // lines at once, and the single slot the panel keeps for one retiring highlight
-            // then loses an unfinished line that nothing clears afterward.
+            // lines at once.
             long floor = lastWord.startMs() + 200;
             if (nextStart != LyricsLine.NO_TIME && nextStart > lastWord.startMs()) {
                 floor = Math.min(floor, nextStart);
@@ -226,11 +238,8 @@ public record Lyrics(List<LyricsLine> lines, String providerName, boolean synced
             effectiveEnd = Math.max(effectiveEnd, floor);
             if (effectiveEnd != lastWord.endMs()) {
                 List<Word> newWords = new ArrayList<>(words);
-                newWords.set(lastIdx, new Word(lastWord.startMs(), effectiveEnd,
-                        lastWord.text(), lastWord.romaji(), lastWord.endsWithSpace(), lastWord.ruby()));
-                out.set(i, new LyricsLine(line.startTimeMs(), line.endTimeMs(),
-                        line.text(), newWords, line.agentId(), line.isDuet(),
-                        line.isBG(), line.songPart()));
+                newWords.set(lastIdx, lastWord.withEndMs(effectiveEnd));
+                out.set(i, line.withWords(newWords));
             }
         }
         return Collections.unmodifiableList(out);

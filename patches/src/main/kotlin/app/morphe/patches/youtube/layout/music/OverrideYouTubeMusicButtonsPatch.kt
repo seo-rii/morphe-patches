@@ -15,8 +15,8 @@ import app.morphe.patcher.patch.patch
 import app.morphe.patcher.patch.resourceXml
 import app.morphe.patcher.xml.XmlElement
 import app.morphe.patcher.util.matchAllMethodIndicesForEach
+import app.morphe.patches.shared.misc.settings.preference.NonInteractivePreference
 import app.morphe.patches.shared.misc.settings.preference.SwitchPreference
-import app.morphe.patches.shared.misc.settings.preference.TextPreference
 import app.morphe.patches.shared.misc.settings.preference.noTitleUnsortedPreferenceCategory
 import app.morphe.patches.youtube.misc.settings.PreferenceScreen
 import app.morphe.patches.youtube.misc.settings.settingsPatch
@@ -27,7 +27,7 @@ import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstructio
 
 private const val EXTENSION_CLASS = "Lapp/morphe/extension/youtube/patches/OverrideYouTubeMusicButtonsPatch;"
 
-private fun overrideYouTubeMusicManifestPatch() = patch{
+private val overrideYouTubeMusicManifestPatch = patch {
     compatibleWith(COMPATIBILITY_YOUTUBE)
 
     execute {
@@ -57,21 +57,39 @@ private fun overrideYouTubeMusicManifestPatch() = patch{
     }
 }
 
-@Suppress("unused")
 val overrideYouTubeMusicButtonsPatch = patch(
     name = "Override YouTube Music buttons",
     description = "Overrides YouTube Music buttons to open Morphe Music or any compatible third-party client.",
 ) {
-    dependsOn(settingsPatch, overrideYouTubeMusicManifestPatch())
+    dependsOn(settingsPatch, overrideYouTubeMusicManifestPatch)
     compatibleWith(COMPATIBILITY_YOUTUBE)
 
     execute {
         PreferenceScreen.GENERAL.addPreferences(
             noTitleUnsortedPreferenceCategory(
                 SwitchPreference(key = "morphe_override_youtube_music_buttons", summary = true),
-                TextPreference(key = "morphe_custom_music_package_name")
+                NonInteractivePreference(
+                    "morphe_custom_music_package_name",
+                    summaryKey = null,
+                    tag = "app.morphe.extension.youtube.settings.preference.MusicAppPreference",
+                    selectable = true,
+                )
             )
         )
+
+        // Before Android 11, the deep link is opened only if YouTube Music is installed,
+        // otherwise the Play Store page of YouTube Music is opened instead.
+        AppDeepLinkEndpointFingerprint.let {
+            it.method.apply {
+                val index = it.instructionMatches[1].index
+
+                replaceInstruction(
+                    index,
+                    "invoke-static { ${fiveRegisters(index)} }, $EXTENSION_CLASS->" +
+                            "getApplicationInfo(Landroid/content/pm/PackageManager;Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;"
+                )
+            }
+        }
 
         arrayOf(
             "Landroid/content/Intent;->setPackage(Ljava/lang/String;)Landroid/content/Intent;"

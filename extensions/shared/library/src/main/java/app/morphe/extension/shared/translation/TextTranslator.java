@@ -11,16 +11,13 @@ import android.content.res.Configuration;
 import android.text.Html;
 import android.text.TextUtils;
 
-import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.json.JSONArray;
 import org.json.JSONException;
 
 import java.io.IOException;
-import java.io.OutputStream;
 import java.net.HttpURLConnection;
-import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -30,6 +27,7 @@ import java.util.Locale;
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
 import app.morphe.extension.shared.requests.Requester;
+import app.morphe.extension.shared.requests.UrlEncoding;
 
 /**
  * Machine translation of plain text lines, using the public Google endpoint.
@@ -126,7 +124,7 @@ public final class TextTranslator {
     public static final class TranslationHttpException extends Exception {
         public final int statusCode;
 
-        public TranslationHttpException(int statusCode, @NonNull String message) {
+        public TranslationHttpException(int statusCode, String message) {
             super(message);
             this.statusCode = statusCode;
         }
@@ -151,6 +149,8 @@ public final class TextTranslator {
             case "iw" -> "he";
             case "ji" -> "yi";
             case "kmr" -> "ku";
+            case "zh-hans" -> "zh-CN";
+            case "zh-hant" -> "zh-TW";
             default -> language;
         };
     }
@@ -174,8 +174,7 @@ public final class TextTranslator {
      *
      * @param budget Maximum characters per batch.
      */
-    @NonNull
-    public static List<List<String>> splitByCharacterBudget(@NonNull List<String> lines, int budget) {
+    public static List<List<String>> splitByCharacterBudget(List<String> lines, int budget) {
         List<List<String>> batches = new ArrayList<>();
         List<String> current = new ArrayList<>();
         int currentLength = 0;
@@ -203,43 +202,31 @@ public final class TextTranslator {
      * @param targetLanguage Language code such as {@code uk}.
      * @return Translated lines, in the order they were given.
      */
-    @NonNull
-    public static List<String> translate(@NonNull List<String> lines, @NonNull String targetLanguage)
+    public static List<String> translate(List<String> lines, String targetLanguage)
             throws Exception {
         return requestLines(lines, GOOGLE_TRANSLATE_URL + targetLanguage,
                 GOOGLE_TRANSLATE_FALLBACK_URL + targetLanguage, false, false, "\n");
     }
 
     /**
-     * Translates a single text and reports the language it was written in.
-     * Always call off the main thread.
+     * Translates texts in one request with the endpoint of the website translator, and reports
+     * the language each was written in. The endpoint answers bursts of requests, so the requests
+     * do not need to be paced. Always call off the main thread.
      *
      * @param targetLanguage Language code such as {@code uk}.
+     * @return The translations, in the order the texts were given.
+     * @see #translateTextsWithGtx(List, String)
      */
-    public static Translation translateText(String text, String targetLanguage) throws Exception {
-        try {
-            return translateHtml(text, targetLanguage);
-        } catch (Exception ex) {
-            Logger.printDebug(() -> "Website translator endpoint failed, using gtx", ex);
-        }
-
-        return request(text, GOOGLE_TRANSLATE_URL + targetLanguage,
-                GOOGLE_TRANSLATE_FALLBACK_URL + targetLanguage, false, response -> {
-                    // Index 2 of the response holds the detected language.
-                    String detected = response.isNull(2) ? null : response.getString(2);
-                    return new Translation(joinSentences(response.getJSONArray(0)),
-                            detected == null || detected.isEmpty() ? null : detected);
-                });
-    }
-
-    /**
-     * The endpoint takes HTML, so the text is escaped to keep characters such as {@code <} as
-     * they are, and the escaped result is decoded again.
-     */
-    private static Translation translateHtml(String text, String targetLanguage) throws Exception {
+    public static List<Translation> translateTexts(List<String> texts, String targetLanguage) throws Exception {
+        // The endpoint takes a list of HTML texts, so the texts are escaped to keep characters
+        // such as < as they are, and the escaped results are decoded again.
         // Request: [[[texts], source, target], "wt_lib"]
+        JSONArray encoded = new JSONArray();
+        for (String text : texts) {
+            encoded.put(TextUtils.htmlEncode(text));
+        }
         JSONArray request = new JSONArray()
-                .put(new JSONArray().put(TextUtils.htmlEncode(text)))
+                .put(encoded)
                 .put("auto")
                 .put(targetLanguage);
         JSONArray body = new JSONArray().put(request).put("wt_lib");
@@ -248,11 +235,48 @@ public final class TextTranslator {
         JSONArray response = new JSONArray(post(GOOGLE_TRANSLATE_HTML_URL,
                 "application/json+protobuf", body.toString(),
                 "X-Goog-API-Key", GOOGLE_TRANSLATE_HTML_API_KEY, "Website translation"));
-        String translated = Html.fromHtml(response.getJSONArray(0).getString(0),
-                Html.FROM_HTML_MODE_LEGACY).toString();
+        JSONArray translated = response.getJSONArray(0);
+        if (translated.length() != texts.size()) {
+            throw new JSONException("Translated " + translated.length() + " texts instead of " + texts.size());
+        }
         JSONArray detected = response.optJSONArray(1);
-        String language = detected == null || detected.isNull(0) ? null : detected.getString(0);
-        return new Translation(translated, language == null || language.isEmpty() ? null : language);
+        List<Translation> translations = new ArrayList<>(texts.size());
+        for (int i = 0, length = translated.length(); i < length; i++) {
+            String text = Html.fromHtml(translated.getString(i), Html.FROM_HTML_MODE_LEGACY).toString();
+            String language = detected == null || detected.isNull(i) ? null : detected.getString(i);
+            translations.add(new Translation(text, language == null || language.isEmpty() ? null : language));
+        }
+        return translations;
+    }
+
+    /**
+     * Same as {@link #translateTexts(List, String)} with the gtx endpoint, which answers 429 above
+     * about one request per second, so the caller must pace the requests.
+     * The texts are sent joined by newlines, and the language is only reported for a single text.
+     */
+    public static List<Translation> translateTextsWithGtx(List<String> texts, String targetLanguage) throws Exception {
+        StringBuilder joined = new StringBuilder();
+        for (String text : texts) {
+            if (Utils.isNotEmpty(joined)) {
+                joined.append('\n');
+            }
+            joined.append(text.replace('\n', ' '));
+        }
+        return request(joined.toString(), GOOGLE_TRANSLATE_URL + targetLanguage,
+                GOOGLE_TRANSLATE_FALLBACK_URL + targetLanguage, false, response -> {
+                    String[] lines = joinSentences(response.getJSONArray(0)).split("\n", -1);
+                    if (lines.length != texts.size()) {
+                        throw new JSONException("Translated " + lines.length + " lines instead of " + texts.size());
+                    }
+                    // Index 2 of the response holds the detected language of all the texts.
+                    String detected = texts.size() > 1 || response.isNull(2) ? null : response.getString(2);
+                    List<Translation> translations = new ArrayList<>(lines.length);
+                    for (String line : lines) {
+                        translations.add(new Translation(line,
+                                detected == null || detected.isEmpty() ? null : detected));
+                    }
+                    return translations;
+                });
     }
 
 /**
@@ -261,11 +285,10 @@ public final class TextTranslator {
  * @param targetLanguage Language code such as {@code yue}, or {@code DEFAULT} for the
  *                       language the lyrics are written in.
  */
-    @NonNull
-    public static List<String> romanize(@NonNull List<String> lines,
-                                        @NonNull String targetLanguage) throws Exception {
-        final String url = GOOGLE_ROMANIZE_URL + targetCode(targetLanguage);
-        final String fallbackUrl = GOOGLE_ROMANIZE_FALLBACK_URL + targetCode(targetLanguage);
+    public static List<String> romanize(List<String> lines,
+                                        String targetLanguage) throws Exception {
+        String url = GOOGLE_ROMANIZE_URL + targetCode(targetLanguage);
+        String fallbackUrl = GOOGLE_ROMANIZE_FALLBACK_URL + targetCode(targetLanguage);
         List<String> romanized = requestLines(lines, url, fallbackUrl, true,
                 preferTranslated(targetLanguage), "\n");
         if (romanized.size() == lines.size() || containsSeparator(lines)) {
@@ -278,24 +301,23 @@ public final class TextTranslator {
         return split.size() == lines.size() ? split : romanized;
     }
 
-    @NonNull
-    private static String targetCode(@NonNull String targetLanguage) {
+    private static String targetCode(String targetLanguage) {
         return isDefault(targetLanguage)
                 ? DEFAULT_ROMANIZATION_TARGET
                 : targetLanguage.toLowerCase(Locale.ROOT);
     }
 
     /** A chosen language is transcribed in the translation, which Google keeps in the other field. */
-    private static boolean preferTranslated(@NonNull String targetLanguage) {
+    private static boolean preferTranslated(String targetLanguage) {
         return !isDefault(targetLanguage);
     }
 
-    private static boolean isDefault(@NonNull String targetLanguage) {
+    private static boolean isDefault(String targetLanguage) {
         return "DEFAULT".equalsIgnoreCase(targetLanguage);
     }
 
     /** Whether a line already holds a bar, which would make the fallback split it wrongly. */
-    private static boolean containsSeparator(@NonNull List<String> lines) {
+    private static boolean containsSeparator(List<String> lines) {
         for (String line : lines) {
             if (line.contains(LINE_FALLBACK_SEPARATOR) || line.contains("|")) {
                 return true;
@@ -308,17 +330,15 @@ public final class TextTranslator {
  * Sends one batch and returns the per-line result. A rate limit outlives a short backoff,
  * so moving on to the other client is only worth trying once the retries are spent.
  */
-    @NonNull
-    private static List<String> requestLines(@NonNull List<String> lines,
-                                             @NonNull String url,
-                                             @NonNull String fallbackUrl,
+    private static List<String> requestLines(List<String> lines,
+                                             String url,
+                                             String fallbackUrl,
                                              boolean romanize,
                                              boolean preferTranslatedRomanization,
-                                             @NonNull String lineSeparator) throws Exception {
+                                             String lineSeparator) throws Exception {
         StringBuilder joined = new StringBuilder(100 * lines.size());
         for (String line : lines) {
-            //noinspection SizeReplaceableByIsEmpty
-            if (joined.length() > 0) {
+            if (Utils.isNotEmpty(joined)) {
                 joined.append(lineSeparator);
             }
             joined.append(line);
@@ -366,13 +386,12 @@ public final class TextTranslator {
             Logger.printDebug(() -> "The fallback client failed as well", fallbackFailure);
         }
 
-        throw lastFailure != null ? lastFailure : new IOException(
-                (romanize ? "Romanization" : "Translation") + " failed after " + MAX_ATTEMPTS + " attempts");
+        throw lastFailure;
     }
 
     private static <T> T send(String text, String url, boolean romanize,
                               ResponseParser<T> parser) throws Exception {
-        String body = "q=" + URLEncoder.encode(text, "UTF-8");
+        String body = "q=" + UrlEncoding.encode(text);
         String response = post(url, "application/x-www-form-urlencoded", body, null, null,
                 romanize ? "Romanization" : "Translation");
         return parser.parse(new JSONArray(response));
@@ -404,11 +423,7 @@ public final class TextTranslator {
             }
             connection.setDoOutput(true);
 
-            byte[] payload = body.getBytes(StandardCharsets.UTF_8);
-            connection.setFixedLengthStreamingMode(payload.length);
-            try (OutputStream stream = connection.getOutputStream()) {
-                stream.write(payload);
-            }
+            Requester.writeBody(connection, body.getBytes(StandardCharsets.UTF_8));
 
             final int code = connection.getResponseCode();
             if (code == Requester.HTTP_STATUS_CODE_SUCCESS) {
@@ -441,15 +456,14 @@ public final class TextTranslator {
      * One romanization covers the whole batch and arrives after the per-line segments: index 3
      * holds the source, index 2 the translation, and only one of them is ever asked for.
      */
-    @NonNull
-    private static List<String> extractRomanizedLines(@NonNull JSONArray sentences,
+    private static List<String> extractRomanizedLines(JSONArray sentences,
                                                       boolean preferTranslated,
-                                                      @NonNull String lineSeparator) {
-        final JSONArray last = sentences.optJSONArray(sentences.length() - 1);
-        final String source = last != null ? last.optString(3) : "";
-        final String translated = last != null ? last.optString(2) : "";
-        final String first = preferTranslated ? translated : source;
-        final String second = preferTranslated ? source : translated;
+                                                      String lineSeparator) {
+        JSONArray last = sentences.optJSONArray(sentences.length() - 1);
+        String source = last != null ? last.optString(3) : "";
+        String translated = last != null ? last.optString(2) : "";
+        String first = preferTranslated ? translated : source;
+        String second = preferTranslated ? source : translated;
         String romanized = first.isEmpty() ? second : first;
         if ("null".equals(romanized)) {
             romanized = "";
@@ -458,9 +472,8 @@ public final class TextTranslator {
     }
 
     /** Cuts the batch romanization back into the lines that were sent. */
-    @NonNull
-    private static List<String> splitRomanized(@NonNull String romanized,
-                                              @NonNull String lineSeparator) {
+    private static List<String> splitRomanized(String romanized,
+                                              String lineSeparator) {
         if (LINE_FALLBACK_SEPARATOR.equals(lineSeparator)) {
             List<String> lines = new ArrayList<>();
             for (String line : romanized.split("\\|", -1)) {

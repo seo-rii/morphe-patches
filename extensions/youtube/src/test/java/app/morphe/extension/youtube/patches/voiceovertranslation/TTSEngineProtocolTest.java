@@ -8,6 +8,7 @@
 package app.morphe.extension.youtube.patches.voiceovertranslation;
 
 import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 
 import org.junit.Test;
@@ -15,6 +16,8 @@ import org.junit.Test;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
@@ -35,13 +38,26 @@ public class TTSEngineProtocolTest {
     @Test
     public void acceptsValidUpgradeOnly() throws Exception {
         String valid = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n";
-        invoke("readHttpUpgrade", new Class<?>[]{java.io.InputStream.class},
+        invoke("readHttpUpgrade", new Class<?>[]{InputStream.class},
                 new ByteArrayInputStream(valid.getBytes(StandardCharsets.US_ASCII)));
 
         String rejected = "HTTP/1.1 403 Forbidden\r\nX-Error: 101\r\n\r\n";
         assertThrows(IOException.class, () -> invoke("readHttpUpgrade",
-                new Class<?>[]{java.io.InputStream.class},
+                new Class<?>[]{InputStream.class},
                 new ByteArrayInputStream(rejected.getBytes(StandardCharsets.US_ASCII))));
+    }
+
+    @Test
+    public void rejectedUpgradeSyncsServerClock() throws Exception {
+        String rejected = "HTTP/1.1 403 Forbidden\r\ndate: Thu, 24 Dec 2026 08:21:53 GMT\r\n\r\n";
+        assertThrows(IOException.class, () -> invoke("readHttpUpgrade",
+                new Class<?>[]{InputStream.class},
+                new ByteArrayInputStream(rejected.getBytes(StandardCharsets.US_ASCII))));
+
+        Field offset = TTSEngine.class.getDeclaredField("serverClockOffsetMs");
+        offset.setAccessible(true);
+        assertEquals(1_798_100_513_000L,
+                System.currentTimeMillis() + offset.getLong(TTSEngine.INSTANCE), 5_000);
     }
 
     @Test
@@ -54,14 +70,14 @@ public class TTSEngineProtocolTest {
         frames.write(end);
 
         ByteArrayOutputStream audio = new ByteArrayOutputStream();
-        invoke("collectAudio", new Class<?>[]{java.io.InputStream.class, ByteArrayOutputStream.class},
+        invoke("collectAudio", new Class<?>[]{InputStream.class, ByteArrayOutputStream.class},
                 new ByteArrayInputStream(frames.toByteArray()), audio);
         assertArrayEquals(new byte[]{11, 22, 33}, audio.toByteArray());
     }
 
     @Test
     public void rejectsUnexpectedCloseAndIncompleteStream() {
-        Class<?>[] types = {java.io.InputStream.class, ByteArrayOutputStream.class};
+        Class<?>[] types = {InputStream.class, ByteArrayOutputStream.class};
         assertThrows(IOException.class, () -> invoke("collectAudio", types,
                 new ByteArrayInputStream(new byte[]{(byte) 0x88, 0}), new ByteArrayOutputStream()));
         assertThrows(IOException.class, () -> invoke("collectAudio", types,

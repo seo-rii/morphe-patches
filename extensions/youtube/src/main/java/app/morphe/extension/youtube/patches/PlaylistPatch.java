@@ -7,6 +7,9 @@
 
 package app.morphe.extension.youtube.patches;
 
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.view.GestureDetector;
 import android.view.HapticFeedbackConstants;
@@ -18,19 +21,20 @@ import android.view.ViewGroup;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import com.facebook.litho.ComponentHost;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.MessageLite;
 
 import java.lang.ref.WeakReference;
 import java.util.List;
+import java.util.Locale;
 
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.ResourceType;
 import app.morphe.extension.shared.ResourceUtils;
+import app.morphe.extension.shared.ui.ViewDirection;
 import app.morphe.extension.youtube.innertube.PlaylistEdit.PlaylistEditAction;
 import app.morphe.extension.youtube.innertube.PlaylistEdit.PlaylistEditActionType;
-import app.morphe.extension.youtube.innertube.queue.PlaylistQueueRenderer.QueueSaveEditResponse;
+import app.morphe.extension.shared.innertube.queue.PlaylistQueueRenderer.QueueSaveEditResponse;
 import app.morphe.extension.youtube.settings.Settings;
 import app.morphe.extension.youtube.shared.PlayerType;
 
@@ -46,6 +50,8 @@ public final class PlaylistPatch {
          */
         MessageLite patch_parsePlaylistEditResponse(byte[] bytes);
     }
+
+    private static final boolean RESTORE_OLD_PLAYLIST_BUTTON = Settings.RESTORE_OLD_PLAYLIST_BUTTON.get();
 
     /**
      * Prefix of the browse id of a playlist page, followed by the playlist id.
@@ -67,6 +73,12 @@ public final class PlaylistPatch {
 
     private static final int DRAG_HANDLE_DESCRIPTION_ID = ResourceUtils.getIdentifier(
             ResourceType.STRING, "accessibility_drag_handle");
+
+    /**
+     * Accessibility text of the drag handle in the default language of the app.
+     */
+    @Nullable
+    private static String defaultDragHandleDescription;
 
     private static volatile boolean playlistShown;
 
@@ -95,6 +107,16 @@ public final class PlaylistPatch {
 
     /**
      * Injection point.
+     * <p>
+     * Accounts get the bar or the round button depending on a server experiment.
+     * The setting only turns the round button off, so accounts without the experiment keep the bar.
+     */
+    public static boolean usePlaylistRoundButton(boolean original) {
+        return original && !RESTORE_OLD_PLAYLIST_BUTTON;
+    }
+
+    /**
+     * Injection point.
      */
     public static void setBrowseId(@Nullable String browseId) {
         playlistShown = browseId != null && browseId.startsWith(PLAYLIST_BROWSE_ID_PREFIX)
@@ -112,6 +134,13 @@ public final class PlaylistPatch {
         return playlistShown && !PlayerType.getCurrent().isMaximizedOrFullscreen();
     }
 
+    /**
+     * @return If an option that uses the drag handles of the playlists is on. Both need rows drawn with Litho.
+     */
+    static boolean isDragHandleUsed() {
+        return Settings.PLAYLIST_WIDE_DRAG_HANDLES.get() || Settings.PLAYLIST_LONG_PRESS_DRAG.get();
+    }
+
     private static boolean isWideDragHandlesActive() {
         return Settings.PLAYLIST_WIDE_DRAG_HANDLES.get() && isPlaylistShown();
     }
@@ -123,13 +152,29 @@ public final class PlaylistPatch {
     /**
      * @return The drag handle among the children of the row host.
      */
+    @SuppressLint("AppBundleLocaleChanges")
     @Nullable
     private static View findDragHandle(ViewGroup host) {
         String description = host.getResources().getString(DRAG_HANDLE_DESCRIPTION_ID);
+        // The drag handle of a Litho row has the text of the default language,
+        // whatever the language of the app. The locale is changed only to read this text.
+        String defaultDescription = defaultDragHandleDescription;
+        if (defaultDescription == null) {
+            Context context = host.getContext();
+            Configuration configuration = new Configuration(context.getResources().getConfiguration());
+            configuration.setLocale(Locale.ROOT);
+            defaultDescription = context.createConfigurationContext(configuration)
+                    .getString(DRAG_HANDLE_DESCRIPTION_ID);
+            defaultDragHandleDescription = defaultDescription;
+        }
+
         for (int i = 0, count = host.getChildCount(); i < count; i++) {
             View child = host.getChildAt(i);
             CharSequence childDescription = child.getContentDescription();
-            if (childDescription != null && description.contentEquals(childDescription)) return child;
+            if (childDescription != null && (description.contentEquals(childDescription)
+                    || defaultDescription.contentEquals(childDescription))) {
+                return child;
+            }
         }
         return null;
     }
@@ -170,7 +215,7 @@ public final class PlaylistPatch {
      * Called when a Litho host is laid out. The narrow drag handle of a Litho row gets
      * a wider touch area, without changing the size of the thumbnail or the text.
      */
-    public static void onComponentHostLayout(ComponentHost host) {
+    public static void onComponentHostLayout(ViewGroup host) {
         try {
             if (!Settings.PLAYLIST_WIDE_DRAG_HANDLES.get()) return;
 
@@ -185,7 +230,7 @@ public final class PlaylistPatch {
         }
     }
 
-    private static void updateDragHandleTouchDelegate(ComponentHost host) {
+    private static void updateDragHandleTouchDelegate(ViewGroup host) {
         try {
             View handle = isWideDragHandlesActive() ? findDragHandle(host) : null;
             if (handle == null) {
@@ -196,7 +241,7 @@ public final class PlaylistPatch {
             final int width = dipToPixels(host, DRAG_HANDLE_WIDTH_DIP);
             final int hostWidth = host.getWidth();
             final int hostHeight = host.getHeight();
-            Rect area = host.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
+            Rect area = ViewDirection.isRightToLeft(host)
                     ? new Rect(hostWidth - width, 0, hostWidth, hostHeight)
                     : new Rect(0, 0, width, hostHeight);
             host.setTouchDelegate(new DragHandleTouchDelegate(area, handle));
@@ -205,7 +250,7 @@ public final class PlaylistPatch {
         }
     }
 
-    private static void removeDragHandleTouchDelegate(ComponentHost host) {
+    private static void removeDragHandleTouchDelegate(ViewGroup host) {
         if (host.getTouchDelegate() instanceof DragHandleTouchDelegate) {
             host.setTouchDelegate(null);
         }
@@ -216,7 +261,7 @@ public final class PlaylistPatch {
      * Called by ComponentHost.onInterceptTouchEvent(). A touch that starts in the drag handle area
      * is not given to the children, so the touch delegate of the host gives it to the handle.
      */
-    public static boolean onComponentHostInterceptTouch(ComponentHost host, MotionEvent event) {
+    public static boolean onComponentHostInterceptTouch(ViewGroup host, MotionEvent event) {
         try {
             return Settings.PLAYLIST_WIDE_DRAG_HANDLES.get()
                     && event.getActionMasked() == MotionEvent.ACTION_DOWN
@@ -236,7 +281,7 @@ public final class PlaylistPatch {
      *
      * @return If the touch was handled and must not be given to the children.
      */
-    public static boolean onComponentHostTouch(ComponentHost host, MotionEvent event) {
+    public static boolean onComponentHostTouch(ViewGroup host, MotionEvent event) {
         if (dispatchingCancel || !Settings.PLAYLIST_LONG_PRESS_DRAG.get()) return false;
         try {
             final int action = event.getActionMasked();
@@ -263,7 +308,7 @@ public final class PlaylistPatch {
         }
     }
 
-    private static void onRowTouchDown(ComponentHost host, MotionEvent event) {
+    private static void onRowTouchDown(ViewGroup host, MotionEvent event) {
         // A row that was recycled during a touch may not have seen the end of that touch.
         if (rowLongPress != null && rowLongPress.hostRef.get() == host) {
             rowLongPress = null;
@@ -275,7 +320,7 @@ public final class PlaylistPatch {
 
         // The drag handle and the menu button keep their own touches.
         final int hostWidth = host.getWidth();
-        final float x = host.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
+        final float x = ViewDirection.isRightToLeft(host)
                 ? hostWidth - event.getX()
                 : event.getX();
         if (x < dipToPixels(host, DRAG_HANDLE_WIDTH_DIP)
@@ -291,14 +336,14 @@ public final class PlaylistPatch {
      * Does not keep the views of the row, which can be recycled during the touch.
      */
     private static final class RowLongPress extends GestureDetector.SimpleOnGestureListener {
-        private final WeakReference<ComponentHost> hostRef;
+        private final WeakReference<ViewGroup> hostRef;
         private final WeakReference<View> handleRef;
         private final GestureDetector detector;
         private final int[] downLocation = new int[2];
         private final int[] currentLocation = new int[2];
         private boolean dragging;
 
-        RowLongPress(ComponentHost host, View handle) {
+        RowLongPress(ViewGroup host, View handle) {
             hostRef = new WeakReference<>(host);
             handleRef = new WeakReference<>(handle);
             host.getLocationOnScreen(downLocation);
@@ -308,7 +353,7 @@ public final class PlaylistPatch {
         @Override
         public void onLongPress(@NonNull MotionEvent event) {
             try {
-                ComponentHost host = hostRef.get();
+                ViewGroup host = hostRef.get();
                 View handle = handleRef.get();
                 if (rowLongPress != this || host == null || handle == null
                         || !host.isAttachedToWindow() || !isPlaylistShown()
@@ -342,7 +387,7 @@ public final class PlaylistPatch {
         /**
          * Removes the pressed state of the children, and their own pending clicks.
          */
-        private static void cancelChildrenTouch(ComponentHost host, MotionEvent event) {
+        private static void cancelChildrenTouch(ViewGroup host, MotionEvent event) {
             MotionEvent cancel = MotionEvent.obtain(event);
             dispatchingCancel = true;
             try {
@@ -403,6 +448,20 @@ public final class PlaylistPatch {
             Logger.printException(() -> "onPlaylistEditResponse failure", ex);
             return response;
         }
+    }
+
+    /**
+     * Injection point.
+     * Called before the app scrolls the playlist panel below the player to the playing video,
+     * such as after a video is tapped in the panel.
+     *
+     * @param row The row of the playing video, or null if the list does not show it.
+     * @return If the panel is not scrolled, as the row is already on screen.
+     */
+    public static boolean keepPlaylistPanelPosition(@Nullable View row) {
+        return Settings.KEEP_PLAYLIST_PANEL_POSITION.get()
+                && row != null
+                && row.getGlobalVisibleRect(new Rect());
     }
 
     /**

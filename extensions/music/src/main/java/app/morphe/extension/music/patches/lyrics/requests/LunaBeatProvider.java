@@ -13,7 +13,6 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.net.HttpURLConnection;
-import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -31,12 +30,15 @@ import app.morphe.extension.music.patches.lyrics.parsers.TTMLParser;
 import app.morphe.extension.music.settings.Settings;
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.requests.Requester;
+import app.morphe.extension.shared.utils.JsonUtils;
 
 public final class LunaBeatProvider extends ScoredSongProvider {
 
     private static final String BASE_URL = "https://2755337087.github.io/ttml-hub/";
-    private static final String MANIFEST_URL = BASE_URL + "api/v1/manifest.json";
-    private static final String SONGS_URL = BASE_URL + "api/v1/songs.json";
+
+    private static String baseUrl() {
+        return LyricsEndpoints.directory(BASE_URL, Settings.LUNABEAT_ENDPOINT.get());
+    }
 
     private static final long REQUEST_THROTTLE_MS = 500;
 
@@ -89,7 +91,7 @@ public final class LunaBeatProvider extends ScoredSongProvider {
         HttpURLConnection conn = null;
         try {
             LyricsRequests.throttle(lastRequestTime, REQUEST_THROTTLE_MS);
-            conn = LyricsRequests.openConnection(MANIFEST_URL);
+            conn = LyricsRequests.openConnection(baseUrl() + "api/v1/manifest.json");
             if (conn.getResponseCode() != Requester.HTTP_STATUS_CODE_SUCCESS) {
                 return null;
             }
@@ -109,7 +111,7 @@ public final class LunaBeatProvider extends ScoredSongProvider {
         HttpURLConnection conn = null;
         try {
             LyricsRequests.throttle(lastRequestTime, REQUEST_THROTTLE_MS);
-            conn = LyricsRequests.openConnection(SONGS_URL);
+            conn = LyricsRequests.openConnection(baseUrl() + "api/v1/songs.json");
             if (conn.getResponseCode() != Requester.HTTP_STATUS_CODE_SUCCESS) {
                 return null;
             }
@@ -118,9 +120,7 @@ public final class LunaBeatProvider extends ScoredSongProvider {
             if (songs == null) return null;
 
             List<Song> result = new ArrayList<>(songs.length());
-            for (int i = 0; i < songs.length(); i++) {
-                JSONObject obj = songs.optJSONObject(i);
-                if (obj == null) continue;
+            for (JSONObject obj : JsonUtils.objects(songs)) {
                 String id = obj.optString("id", "");
                 String title = obj.optString("title", "");
                 String path = obj.optString("path", "");
@@ -162,7 +162,7 @@ public final class LunaBeatProvider extends ScoredSongProvider {
         }
     }
 
-    private static String normalizeLunabeat(@Nullable String s) {
+    static String normalizeLunabeat(@Nullable String s) {
         if (s == null) return "";
         return Normalizer.normalize(s, Normalizer.Form.NFKC)
                 .toLowerCase(Locale.ROOT)
@@ -199,7 +199,6 @@ public final class LunaBeatProvider extends ScoredSongProvider {
             }
         }
 
-        scored.sort((a, b) -> Integer.compare(b.score(), a.score()));
         return scored;
     }
 
@@ -227,7 +226,7 @@ public final class LunaBeatProvider extends ScoredSongProvider {
 
     @Nullable
     private Lyrics fetchLunabeatLyrics(Song song) {
-        String url = BASE_URL + song.path;
+        String url = baseUrl() + song.path;
         HttpURLConnection conn = null;
         try {
             LyricsRequests.throttle(lastRequestTime, REQUEST_THROTTLE_MS);
@@ -236,14 +235,7 @@ public final class LunaBeatProvider extends ScoredSongProvider {
                 return null;
             }
 
-            StringBuilder sb = new StringBuilder();
-            byte[] buf = new byte[8192];
-            java.io.InputStream in = conn.getInputStream();
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                sb.append(new String(buf, 0, n, StandardCharsets.UTF_8));
-            }
-            String ttml = sb.toString();
+            String ttml = Requester.parseString(conn);
 
             return TTMLParser.ttmlToLyrics(ttml, name(), null);
         } catch (Exception ex) {

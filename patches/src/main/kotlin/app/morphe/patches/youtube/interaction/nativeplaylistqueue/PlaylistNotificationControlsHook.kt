@@ -9,24 +9,24 @@ package app.morphe.patches.youtube.interaction.nativeplaylistqueue
 
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.patch.validate
+import app.morphe.patcher.util.addInstructionsAtControlFlowLabel
+import app.morphe.patcher.util.addPatchInterface
 import app.morphe.patcher.util.cloneParameters
-import app.morphe.patcher.util.findFreeRegister
-import app.morphe.patcher.util.matchSingle
-import app.morphe.util.addInstructionsAtControlFlowLabel
 import app.morphe.util.findInstructionIndicesReversedOrThrow
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 
 /** Publish queue capabilities before native notification actions and playback state are built. */
 internal fun installPlaylistNotificationControls(ownerType: String) {
-    val modelType = NotificationSkipActionsFingerprint
-        .instructionMatches.first().fieldReference.type
-    val setter = notificationCapabilitiesSetterFingerprint(modelType).originalMethod
+    val setter = NotificationCapabilitiesSetterFingerprint.originalMethod
 
     // The original adapter returns V. The newer adapter returns its change flags.
     val adapters = notificationCapabilitiesFingerprint(setter).matchAll()
-    check(adapters.map { it.originalMethod.returnType }.sorted() == listOf("I", "V")) {
-        "Native playlist queue: expected both native notification capability adapters"
+    if (validate) {
+        check(adapters.map { it.originalMethod.returnType }.sorted() == listOf("I", "V")) {
+            "Native playlist queue: expected both native notification capability adapters"
+        }
     }
 
     val playbackState = notificationPlaybackStateFingerprint(
@@ -45,25 +45,17 @@ internal fun installPlaylistNotificationControls(ownerType: String) {
             }.distinct().single()
         } else null
 
-        adapter.interfaces.add(NOTIFICATION_CONTROLS_INTERFACE)
-        adapter.addBridgeMethod(
+        adapter.addPatchInterface(
+            NOTIFICATION_CONTROLS_INTERFACE,
             "patch_getQueueMediaControls",
-            emptyList(),
-            MEDIA_CONTROLS_INTERFACE,
-            1,
-            """
-                iget-object v0, p0, $owner
-                return-object v0
-            """
+            owner
         )
 
         // Recompute from the original adapter inputs on every refresh. Releasing
         // the queue therefore restores native capabilities without caching flags.
-        adapter.addBridgeMethod(
+        adapter.addPatchInterface(
+            NOTIFICATION_CONTROLS_INTERFACE,
             "patch_refreshQueueNotification",
-            emptyList(),
-            "V",
-            1,
             """
                 invoke-direct {p0}, $computation
                 ${if (dispatch == null) "" else "move-result v0\ninvoke-direct {p0, v0}, $dispatch"}
@@ -74,7 +66,7 @@ internal fun installPlaylistNotificationControls(ownerType: String) {
         constructor.method.findInstructionIndicesReversedOrThrow(Opcode.RETURN_VOID).forEach { index ->
             constructor.method.addInstructionsAtControlFlowLabel(
                 index,
-                "invoke-static/range {p0 .. p0}, $EXTENSION_CLASS->onNotificationControlsCreated($NOTIFICATION_CONTROLS_INTERFACE)V"
+                "invoke-static { p0 }, $EXTENSION_CLASS->onNotificationControlsCreated($NOTIFICATION_CONTROLS_INTERFACE)V"
             )
         }
 
@@ -82,33 +74,32 @@ internal fun installPlaylistNotificationControls(ownerType: String) {
         // In background playback there need not be another watch-screen update.
         // Recompute only after the original state handler finishes clearing its
         // model and delegates; preserve its receiver because native code reuses p0.
-        val stateMethod = notificationPlaybackStateFingerprint(adapterType, playbackState).matchSingle()
+        val stateMethod = notificationPlaybackStateFingerprint(adapterType, playbackState).match()
             .method.cloneParameters()
         stateMethod.findInstructionIndicesReversedOrThrow(Opcode.RETURN_VOID).forEach { index ->
             stateMethod.addInstructionsAtControlFlowLabel(
                 index,
-                "invoke-static/range {p0 .. p0}, $EXTENSION_CLASS->onNotificationPlaybackChanged($NOTIFICATION_CONTROLS_INTERFACE)V"
+                "invoke-static { p0 }, $EXTENSION_CLASS->onNotificationPlaybackChanged($NOTIFICATION_CONTROLS_INTERFACE)V"
             )
         }
 
         // Both original computations reuse p0 before the setter. Keep the receiver
         // and match the call again after cloning instead of retaining its index.
         match.method.cloneParameters()
-        val update = notificationCapabilitiesFingerprint(setter, adapterType).matchSingle()
+        val update = notificationCapabilitiesFingerprint(setter, adapterType).match()
         val method = update.method
         val index = update.instructionMatches.single().index
         val call = method.getInstruction<FiveRegisterInstruction>(index)
         val previous = call.registerD
         val next = call.registerE
-        val capabilities = method.findFreeRegister(index)
         method.addInstructionsAtControlFlowLabel(
             index,
             """
-                invoke-static/range {p0 .. p0}, $EXTENSION_CLASS->notificationNavigationAvailability($NOTIFICATION_CONTROLS_INTERFACE)I
-                move-result v$capabilities
-                if-ltz v$capabilities, :native_capabilities
-                and-int/lit8 v$previous, v$capabilities, 0x1
-                ushr-int/lit8 v$next, v$capabilities, 0x1
+                invoke-static { p0 }, $EXTENSION_CLASS->notificationNavigationAvailability($NOTIFICATION_CONTROLS_INTERFACE)I
+                move-result t0
+                if-ltz t0, :native_capabilities
+                and-int/lit8 v$previous, t0, 0x1
+                ushr-int/lit8 v$next, t0, 0x1
 
                 :native_capabilities
                 nop

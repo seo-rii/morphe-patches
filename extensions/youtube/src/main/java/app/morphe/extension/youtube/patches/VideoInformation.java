@@ -11,6 +11,7 @@
 package app.morphe.extension.youtube.patches;
 
 import android.icu.text.NumberFormat;
+import android.view.View;
 
 import androidx.annotation.GuardedBy;
 import androidx.annotation.Nullable;
@@ -25,8 +26,11 @@ import java.util.regex.Pattern;
 
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
+import app.morphe.extension.shared.patches.BaseVideoInformation;
 import app.morphe.extension.shared.patches.ExoPlayerInterface;
 import app.morphe.extension.shared.patches.components.ContextInterface;
+import app.morphe.extension.shared.ui.ViewDirection;
+import app.morphe.extension.youtube.patches.captions.NekoCap;
 import app.morphe.extension.youtube.patches.originaltitles.RestoreOriginalTitlesPatch;
 import app.morphe.extension.youtube.patches.playback.speed.RememberPlaybackSpeedPatch;
 import app.morphe.extension.youtube.patches.voiceovertranslation.VoiceOverTranslationPatch;
@@ -39,13 +43,18 @@ import app.morphe.extension.youtube.shared.ShortsPlayerState;
  * Hooking class for the current playing video.
  * @noinspection unused
  */
-public final class VideoInformation {
+public final class VideoInformation extends BaseVideoInformation {
 
     public interface PlaybackController {
         // Methods are added during patching.
         boolean patch_seekTo(long videoTime);
         void patch_seekToRelative(long videoTimeOffset);
         long patch_getVideoTime();
+        // Caption scope methods, added in 21.30+.
+        @Nullable
+        default Object patch_getCaptionSession() { return null; }
+        @Nullable
+        default View patch_getCaptionHostView() { return null; }
     }
 
     /**
@@ -121,7 +130,7 @@ public final class VideoInformation {
      * Information of the video loaded by one of the two players.
      */
     private static final class PlayerVideo {
-        WeakReference<PlaybackController> playerControllerRef = new WeakReference<>(null);
+        volatile WeakReference<PlaybackController> playerControllerRef = new WeakReference<>(null);
         String channelId = "";
         String channelName = "";
         String videoTitle = "";
@@ -131,7 +140,12 @@ public final class VideoInformation {
         /**
          * If the video ID of the video started by the player controller has been set.
          */
-        boolean videoIdSet;
+        volatile boolean videoIdSet;
+        volatile Object captionPlaybackEpoch = new Object();
+
+        String loadedVideoId() {
+            return videoIdSet ? videoId : "";
+        }
     }
 
     private static final PlayerVideo regularPlayerVideo = new PlayerVideo();
@@ -142,7 +156,7 @@ public final class VideoInformation {
      * it belongs to is known.
      */
     @Nullable
-    private static WeakReference<PlaybackController> pendingPlayerControllerRef;
+    private static volatile WeakReference<PlaybackController> pendingPlayerControllerRef;
 
     private static volatile String playerResponsePlaylistId = "";
     private static volatile String playerResponseVideoId = "";
@@ -163,6 +177,11 @@ public final class VideoInformation {
      * Fires whenever the playback speed changes.
      */
     public static final Event<Float> onPlaybackSpeedChange = new Event<>();
+    /**
+     * Fires when the user selects a playback speed in a native or Morphe speed menu,
+     * including a selection of the speed that is already playing.
+     */
+    public static final Event<Float> onUserSelectedPlaybackSpeed = new Event<>();
 
     /**
      * The current playback audio pitch
@@ -188,9 +207,19 @@ public final class VideoInformation {
      *         of the regular player.
      */
     private static PlayerVideo getPlayerVideo() {
-        return ShortsPlayerState.isOpen() && !PlayerType.getCurrent().isMaximizedOrFullscreen()
-                ? shortsPlayerVideo
-                : regularPlayerVideo;
+        return isShortsPlayerInFront() ? shortsPlayerVideo : regularPlayerVideo;
+    }
+
+    /**
+     * @return The ID of the video loaded by the regular player, also while the Shorts player is in front,
+     *         or an empty string if none.
+     */
+    public static String getRegularPlayerVideoId() {
+        return regularPlayerVideo.loadedVideoId();
+    }
+
+    public static boolean isShortsPlayerInFront() {
+        return ShortsPlayerState.isOpen() && !PlayerType.getCurrent().isMaximizedOrFullscreen();
     }
 
     /**
@@ -205,6 +234,11 @@ public final class VideoInformation {
         if (pendingPlayerControllerRef != null) {
             startPlayerVideo(playerVideo, pendingPlayerControllerRef);
             pendingPlayerControllerRef = null;
+        } else if (playerVideo == shortsPlayerVideo && playerVideo.playerControllerRef.get() == null
+                && !regularPlayerVideo.videoIdSet && regularPlayerVideo.playerControllerRef.get() != null) {
+            // The first Short can start right before the Shorts player opens, such as if a link to a Short
+            // starts the app. The controller was then assigned to the regular player, which has no video.
+            startPlayerVideo(playerVideo, regularPlayerVideo.playerControllerRef);
         }
         return playerVideo;
     }
@@ -213,15 +247,18 @@ public final class VideoInformation {
             PlayerVideo playerVideo,
             WeakReference<PlaybackController> playerControllerRef
     ) {
+        playerVideo.videoIdSet = false;
+        playerVideo.captionPlaybackEpoch = new Object();
         playerVideo.playerControllerRef = playerControllerRef;
+        if (playerVideo == getPlayerVideo()) NekoCap.observe("");
         playerVideo.videoLength = 0;
         playerVideo.channelId = "";
         playerVideo.channelName = "";
         playerVideo.videoTitle = "";
         playerVideo.playlistId = "";
-        playerVideo.videoIdSet = false;
     }
 
+    @SuppressWarnings("SameReturnValue")
     private static boolean isPatchIncluded() {
         return false;  // Modified during patching.
     }
@@ -314,7 +351,7 @@ public final class VideoInformation {
             // playbackSpeed = DEFAULT_PLAYBACK_SPEED; // Captured at video start, interferes otherwise.
             playbackSpeedFormattedString = "";
             final float audioPitchOverride = RememberPlaybackSpeedPatch.getPlaybackAudioPitchOverride();
-            final PlayerType playerType = PlayerType.getCurrent();
+            PlayerType playerType = PlayerType.getCurrent();
             final boolean noWatchWhilePlayerActive = playerType.isNoneOrHidden() ||
                     playerType == PlayerType.INLINE_MINIMAL;
             final float newPlaybackAudioPitch = audioPitchOverride > 0.0f &&
@@ -461,18 +498,22 @@ public final class VideoInformation {
      */
     public static void setVideoId(String newlyLoadedVideoId) {
         PlayerVideo playerVideo = getLoadingPlayerVideo();
-        playerVideo.videoIdSet = true;
         // The playlist ID hook is called after the video ID hook of the same player response,
         // and is skipped for Shorts.
         if (!playerResponseVideoIdIsShort && newlyLoadedVideoId.equals(playerResponseVideoId)) {
             playerVideo.playlistId = playerResponsePlaylistId;
         }
-        if (!playerVideo.videoId.equals(newlyLoadedVideoId)) {
+        boolean changed = !playerVideo.videoId.equals(newlyLoadedVideoId);
+        final boolean firstPublication = !playerVideo.videoIdSet;
+        if (changed) playerVideo.captionPlaybackEpoch = new Object();
+        playerVideo.videoId = newlyLoadedVideoId;
+        playerVideo.videoIdSet = true;
+        if (changed) {
             Logger.printDebug(() -> "New video ID: " + newlyLoadedVideoId);
-            playerVideo.videoId = newlyLoadedVideoId;
-            LocalQueuePatch.onVideoChanged();
+            LocalQueuePatch.onVideoChanged(newlyLoadedVideoId);
             onVideoIdChange.invoke(newlyLoadedVideoId);
         }
+        if (changed || firstPublication) NekoCap.observe(getVideoId());
     }
 
     /**
@@ -610,6 +651,7 @@ public final class VideoInformation {
      */
     public static void userSelectedPlaybackSpeed(float userSelectedPlaybackSpeed) {
         Logger.printDebug(() -> "User selected playback speed: " + userSelectedPlaybackSpeed);
+        onUserSelectedPlaybackSpeed.invoke(userSelectedPlaybackSpeed);
         updatePlaybackSpeedValue(userSelectedPlaybackSpeed);
         if (isPlaybackAudioPitchLinked()) {
             RememberPlaybackSpeedPatch.userSelectedPlaybackAudioPitch(userSelectedPlaybackSpeed);
@@ -677,7 +719,7 @@ public final class VideoInformation {
                 : "+" + formattedSemitones;
 
         String speed = formatSpeedStringX(pitch);
-        return Utils.isRightToLeftLocale()
+        return ViewDirection.isRightToLeft()
                 ? String.format(Locale.US, "(%sst) %s", signedSemitones, speed)
                 : String.format(Locale.US, "%s (%sst)", speed, signedSemitones);
     }
@@ -829,6 +871,42 @@ public final class VideoInformation {
         return getPlayerVideo().videoId;
     }
 
+    /** Identity of the foreground playback, including transitions between videos. */
+    public static Object captionPlaybackEpoch() {
+        return getPlayerVideo().captionPlaybackEpoch;
+    }
+
+    /** A provider worker can validate its own player without calling into native host objects. */
+    @Nullable
+    public static Object captionPlaybackEpoch(@Nullable PlaybackController player) {
+        if (player == null) return null;
+        // A newly attached controller can still have the previous video's ID. Wait for publication.
+        PlayerVideo slot = getPlayerVideo();
+        if (slot.playerControllerRef.get() != player) {
+            slot = slot == regularPlayerVideo ? shortsPlayerVideo : regularPlayerVideo;
+        }
+        return slot.videoIdSet && slot.playerControllerRef.get() == player ? slot.captionPlaybackEpoch : null;
+    }
+
+    public static boolean isForegroundCaptionPlayer(@Nullable PlaybackController player) {
+        return player != null && getPlayerVideo().playerControllerRef.get() == player;
+    }
+
+    /** Community overlays need local media time, including zero. A retiring player can lose its clock. */
+    public static long localPlaybackTime() {
+        try {
+            PlaybackController controller = getPlayerVideo().playerControllerRef.get();
+            return controller == null ? -1 : controller.patch_getVideoTime();
+        } catch (RuntimeException unavailable) {
+            Logger.printException(() -> "localPlaybackTime failure: " + unavailable.getClass().getSimpleName());
+            return -1;
+        }
+    }
+
+    public static String getLoadedVideoId() {
+        return pendingPlayerControllerRef == null ? getPlayerVideo().loadedVideoId() : "";
+    }
+
     /**
      * The player response video ID changes with any video loaded in the background,
      * such as the feed videos loaded while scrolling with the miniplayer open,
@@ -910,7 +988,6 @@ public final class VideoInformation {
 
         Logger.printDebug(() -> "isLiveStream: " + nowLive);
         RememberPlaybackSpeedPatch.onLiveStreamChanged(nowLive);
-        SkipLiveShortsPatch.onLiveStreamChanged(nowLive);
     }
 
     /**
@@ -1084,9 +1161,8 @@ public final class VideoInformation {
                         setPlaybackParameters(newlyLoadedPlaybackSpeed, pitch));
             }
 
-            // Rest of the implementation added by patch.
-            // RememberPlaybackSpeedPatch.userSelectedPlaybackSpeed(newlyLoadedPlaybackSpeed);
-            // PlaybackSpeedDialogButton.videoSpeedChanged(newlyLoadedPlaybackSpeed);
+            // The patch adds the rest: it passes the new speed to RememberPlaybackSpeedPatch
+            // and to PlaybackSpeedDialogButton.
         }
     }
 
@@ -1096,6 +1172,7 @@ public final class VideoInformation {
      * @param newlyLoadedPlaybackSpeed The current playback speed.
      */
     public static void setPlaybackSpeed(float newlyLoadedPlaybackSpeed) {
+        onUserSelectedPlaybackSpeed.invoke(newlyLoadedPlaybackSpeed);
         if (!updatePlaybackSpeedValue(newlyLoadedPlaybackSpeed)) {
             // The Shorts player can play at another speed than the one last recorded,
             // such as when it reopens, so the selected speed is always applied.

@@ -1,6 +1,6 @@
 /*
  * Copyright 2026 Morphe.
- * https://github.com/MorpheApp/morphe-patches
+ * https://github.com/MorpheApp/morphe-patches/pull/6359
  *
  * See the included NOTICE file for GPLv3 Section 7 terms that apply to this code.
  */
@@ -11,6 +11,7 @@ import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
 import app.morphe.patcher.patch.patch
 import app.morphe.patches.youtube.misc.addon.EXTENSION_ADD_ON_API_CLASS_DESCRIPTOR
 import app.morphe.patches.youtube.misc.extension.sharedExtensionPatch
+import app.morphe.patches.youtube.misc.playercontrols.legacyPlayerControlsPatch
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 
 fun addPlayerBottomButton(extensionClass: String, extensionMethod: String = "initializeButton") {
@@ -18,7 +19,6 @@ fun addPlayerBottomButton(extensionClass: String, extensionMethod: String = "ini
     // can insert code before the insertion point.
     ExploderUIFullscreenButtonFingerprint.let {
         it.clearMatch()
-        ExploderUIFullscreenButtonParentFingerprint.clearMatch() // FIXME: remove after bumping patcher.
         val lastMatch = it.instructionMatches.last()
         val register = lastMatch.getInstruction<OneRegisterInstruction>().registerA
 
@@ -31,7 +31,8 @@ fun addPlayerBottomButton(extensionClass: String, extensionMethod: String = "ini
 
 internal val playerOverlayButtonsHookPatch = patch {
     dependsOn(
-        sharedExtensionPatch
+        sharedExtensionPatch,
+        legacyPlayerControlsPatch
     )
 
     execute {

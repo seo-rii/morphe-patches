@@ -7,8 +7,6 @@
 
 package app.morphe.extension.youtube.niconicocomments;
 
-import static app.morphe.extension.youtube.niconicocomments.YouTubeChatSource.getObjectPath;
-
 import android.graphics.Color;
 
 import androidx.annotation.Nullable;
@@ -19,8 +17,11 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import app.morphe.extension.shared.utils.JsonUtils;
 
 /**
  * Comments of a regular video that contain a time, such as "1:23 nice", shown at that time.
@@ -42,6 +43,7 @@ final class TimedComments {
             "^[\\s\\p{Z}\\-–—|/・:：~〜]+|[\\s\\p{Z}\\-–—|/・:：~〜]+$");
     private static final String COMMENTS_SECTION_ID = "comment-item-section";
 
+    @SuppressWarnings("ClassCanBeRecord")
     static final class Page {
         final List<NiconicoComment> comments;
         @Nullable
@@ -53,6 +55,7 @@ final class TimedComments {
         }
     }
 
+    @SuppressWarnings("ClassCanBeRecord")
     private static final class TimeMatch {
         final int start;
         final int end;
@@ -73,14 +76,14 @@ final class TimedComments {
      */
     @Nullable
     static String findCommentsContinuation(JSONObject initialData) {
-        JSONObject results = getObjectPath(initialData,
+        JSONObject results = JsonUtils.findObject(initialData,
                 "contents", "twoColumnWatchNextResults", "results", "results");
-        JSONArray contents = results == null ? null : results.optJSONArray("contents");
+        JSONArray contents = JsonUtils.findArray(results, "contents");
         if (contents == null) {
             return null;
         }
-        for (int i = 0; i < contents.length(); i++) {
-            JSONObject section = getObjectPath(contents.optJSONObject(i), "itemSectionRenderer");
+        for (JSONObject entry : JsonUtils.objects(contents)) {
+            JSONObject section = JsonUtils.findObject(entry, "itemSectionRenderer");
             if (section != null && COMMENTS_SECTION_ID.equals(section.optString("sectionIdentifier"))) {
                 return getContinuationToken(section.optJSONArray("contents"));
             }
@@ -93,10 +96,9 @@ final class TimedComments {
      */
     static Page parsePage(JSONObject response, long videoLengthMs) {
         List<NiconicoComment> comments = new ArrayList<>();
-        JSONObject batchUpdate = getObjectPath(response, "frameworkUpdates", "entityBatchUpdate");
-        JSONArray mutations = batchUpdate == null ? null : batchUpdate.optJSONArray("mutations");
+        JSONArray mutations = JsonUtils.findArray(response, "frameworkUpdates", "entityBatchUpdate", "mutations");
         for (int i = 0; mutations != null && i < mutations.length(); i++) {
-            JSONObject properties = getObjectPath(mutations.optJSONObject(i),
+            JSONObject properties = JsonUtils.findObject(mutations.optJSONObject(i),
                     "payload", "commentEntityPayload", "properties");
             if (properties == null || properties.optInt("replyLevel") != 0) {
                 continue;
@@ -114,11 +116,11 @@ final class TimedComments {
         JSONArray endpoints = response.optJSONArray("onResponseReceivedEndpoints");
         for (int i = 0; endpoints != null && i < endpoints.length(); i++) {
             JSONObject endpoint = endpoints.optJSONObject(i);
-            JSONObject command = getObjectPath(endpoint, "appendContinuationItemsAction");
+            JSONObject command = JsonUtils.findObject(endpoint, "appendContinuationItemsAction");
             if (command == null) {
-                command = getObjectPath(endpoint, "reloadContinuationItemsCommand");
+                command = JsonUtils.findObject(endpoint, "reloadContinuationItemsCommand");
             }
-            String token = getContinuationToken(command == null ? null : command.optJSONArray("continuationItems"));
+            String token = getContinuationToken(JsonUtils.findArray(command, "continuationItems"));
             if (token != null) {
                 continuation = token;
             }
@@ -181,8 +183,8 @@ final class TimedComments {
      * @return The time in milliseconds, or -1 if the minutes of a time with hours are not valid.
      */
     private static long parseTimeMs(Matcher matcher) {
-        long minutes = Long.parseLong(matcher.group(2));
-        long seconds = Long.parseLong(matcher.group(3));
+        long minutes = Long.parseLong(Objects.requireNonNull(matcher.group(2)));
+        long seconds = Long.parseLong(Objects.requireNonNull(matcher.group(3)));
         String hours = matcher.group(1);
         if (hours == null) {
             return (minutes * 60 + seconds) * 1000;
@@ -202,7 +204,7 @@ final class TimedComments {
         if (items == null || items.length() == 0) {
             return null;
         }
-        JSONObject command = getObjectPath(items.optJSONObject(items.length() - 1),
+        JSONObject command = JsonUtils.findObject(items.optJSONObject(items.length() - 1),
                 "continuationItemRenderer", "continuationEndpoint", "continuationCommand");
         String token = command == null ? "" : command.optString("token");
         return token.isEmpty() ? null : token;

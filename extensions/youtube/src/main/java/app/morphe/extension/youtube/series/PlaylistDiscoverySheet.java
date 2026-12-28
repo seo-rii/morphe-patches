@@ -7,15 +7,23 @@
 
 package app.morphe.extension.youtube.series;
 
+import static app.morphe.extension.shared.StringRef.str;
+
 import android.app.Activity;
+import android.text.TextUtils;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.Future;
 import java.util.function.Consumer;
+
+import app.morphe.extension.shared.ui.ThumbnailLoader;
+import app.morphe.extension.shared.utils.ActivityUtils;
 
 /** The player stays in place while public matches are found and explicitly selected. */
 final class PlaylistDiscoverySheet {
@@ -46,10 +54,10 @@ final class PlaylistDiscoverySheet {
         this.activity = activity;
         this.video = video;
         this.done = done;
-        sheet = new NativeSheet(activity, "morphe_series_tracker_follow");
-        sheet.message("morphe_series_tracker_finding_playlists");
-        sheet.action("morphe_series_tracker_ui_cancel", this::dismiss, false);
-        sheet.action("morphe_series_tracker_paste_playlist", () -> choose(""), false);
+        sheet = new NativeSheet(activity, str("morphe_series_tracker_follow"));
+        sheet.message(str("morphe_series_tracker_finding_playlists"));
+        sheet.action(str("morphe_cancel"), this::dismiss, false);
+        sheet.action(str("morphe_series_tracker_paste_playlist"), () -> choose(""), false);
         sheet.onDismiss(
                 () -> {
                     finished = true;
@@ -65,13 +73,12 @@ final class PlaylistDiscoverySheet {
                         .discover(
                                 video,
                                 this::results,
-                                ignored -> results(java.util.Collections.emptyList()));
+                                ignored -> results(Collections.emptyList()));
     }
 
     private boolean inactive() {
         return finished
-                || activity.isFinishing()
-                || activity.isDestroyed()
+                || !ActivityUtils.isActive(activity)
                 || !video.equals(PlayerSeriesAction.activeVideo());
     }
 
@@ -106,7 +113,7 @@ final class PlaylistDiscoverySheet {
         sheet.body.removeAllViews();
         for (PlaylistDiscovery.Match match : matches) {
             LinearLayout row = new LinearLayout(activity);
-            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(0, HistoryUi.dp(8), 0, HistoryUi.dp(8));
             row.setBackground(HistoryUi.ripple(false));
             row.setFocusable(true);
@@ -127,7 +134,7 @@ final class PlaylistDiscoverySheet {
                     View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             TextView title = NativeSheet.text(activity, match.title, 16);
             title.setMaxLines(2);
-            title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            title.setEllipsize(TextUtils.TruncateAt.END);
             labels.addView(title);
             if (!match.owner.isEmpty()) {
                 TextView owner = NativeSheet.text(activity, match.owner, 12);

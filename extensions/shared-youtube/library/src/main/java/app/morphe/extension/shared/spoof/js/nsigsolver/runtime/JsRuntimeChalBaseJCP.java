@@ -20,8 +20,6 @@ import com.google.gson.reflect.TypeToken;
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Type;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -42,7 +40,11 @@ import app.morphe.extension.shared.spoof.js.nsigsolver.provider.JsChallengeProvi
 import app.morphe.extension.shared.spoof.js.nsigsolver.provider.JsChallengeRequest;
 import app.morphe.extension.shared.spoof.js.nsigsolver.provider.JsChallengeResponse;
 import app.morphe.extension.shared.spoof.js.nsigsolver.provider.JsChallengeType;
+import app.morphe.extension.shared.utils.AtomicFiles;
+import app.morphe.extension.shared.utils.Folders;
+import app.morphe.extension.shared.utils.StreamUtils;
 
+@SuppressWarnings("unused")
 public abstract class JsRuntimeChalBaseJCP extends JsChallengeProvider {
     protected static final String CACHE_SECTION = "challenge-solver";
     protected static final String SCRIPT_VERSION = "0.0.1";
@@ -63,6 +65,12 @@ public abstract class JsRuntimeChalBaseJCP extends JsChallengeProvider {
 
     // Track the current player hash loaded in the JS runtime
     private String loadedPlayerHash = "";
+
+    /**
+     * Set by the runtime when it ended during a solve and was replaced by a new one,
+     * so the challenges are solved again and the failure is not an error yet.
+     */
+    protected boolean runtimeRestarted;
 
     // LRU Cache equivalent
     @GuardedBy("itself")
@@ -172,7 +180,7 @@ public abstract class JsRuntimeChalBaseJCP extends JsChallengeProvider {
                     } else {
                         responses.add(new JsChallengeProviderResponse(
                                 request,
-                                new JsChallengeResponse(request.getType(), new ChallengeOutput(responseData.getData()))
+                                new JsChallengeResponse(request.type(), new ChallengeOutput(responseData.getData()))
                         ));
                     }
                 }
@@ -182,7 +190,14 @@ public abstract class JsRuntimeChalBaseJCP extends JsChallengeProvider {
             for (JsChallengeRequest request : requests) {
                 responses.add(new JsChallengeProviderResponse(request, ex));
             }
-            Logger.printException(() -> "BulkSolve failed", ex);
+            if (runtimeRestarted) {
+                Logger.printDebug(() -> "BulkSolve failed, the JavaScript runtime was restarted", ex);
+            } else if (Thread.currentThread().isInterrupted()) {
+                // The request that waits for the challenges timed out and was cancelled.
+                Logger.printDebug(() -> "BulkSolve interrupted", ex);
+            } else {
+                Logger.printException(() -> "BulkSolve failed", ex);
+            }
         }
 
         return responses;
@@ -215,7 +230,7 @@ public abstract class JsRuntimeChalBaseJCP extends JsChallengeProvider {
             return null;
         }
         try {
-            return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            return StreamUtils.readText(file);
         } catch (IOException ex) {
             Logger.printDebug(() -> "Could not read preprocessed player", ex);
             return null;
@@ -224,33 +239,20 @@ public abstract class JsRuntimeChalBaseJCP extends JsChallengeProvider {
 
     private static void savePreprocessedPlayer(String playerHash, String player) {
         File file = getPreprocessedPlayerFile(playerHash);
-        // A partly written file would be loaded as broken JavaScript, so write it fully before renaming.
-        File temp = new File(file.getPath() + ".tmp");
         try {
-            Files.write(temp.toPath(), player.getBytes(StandardCharsets.UTF_8));
-            if (!temp.renameTo(file)) {
-                throw new IOException("Could not rename " + temp);
-            }
+            // A partly written file would be loaded as broken JavaScript.
+            AtomicFiles.writeText(file, player);
         } catch (IOException ex) {
             Logger.printException(() -> "Failed to save preprocessed player", ex);
-            //noinspection ResultOfMethodCallIgnored
-            temp.delete();
             return;
         }
 
-        File[] files = file.getParentFile().listFiles((dir, name) ->
+        Folders.deleteFiles(file.getParentFile(), name ->
                 name.startsWith(PREPROCESSED_PLAYER_PREFIX) && !name.equals(file.getName()));
-        if (files != null) {
-            for (File old : files) {
-                //noinspection ResultOfMethodCallIgnored
-                old.delete();
-            }
-        }
     }
 
     protected static void clearPreprocessedPlayer(String playerHash) {
-        //noinspection ResultOfMethodCallIgnored
-        getPreprocessedPlayerFile(playerHash).delete();
+        Utils.deleteQuietly(getPreprocessedPlayerFile(playerHash));
     }
 
     protected String getPlayerJSHash() {
@@ -298,8 +300,8 @@ public abstract class JsRuntimeChalBaseJCP extends JsChallengeProvider {
         List<Map<String, Object>> jsonRequests = new ArrayList<>(requests.size());
         for (JsChallengeRequest request : requests) {
             Map<String, Object> reqMap = new HashMap<>();
-            reqMap.put("type", request.getType().getValue());
-            reqMap.put("challenges", request.getInput().getChallenges());
+            reqMap.put("type", request.type().getValue());
+            reqMap.put("challenges", request.input().challenges());
             jsonRequests.add(reqMap);
         }
 
@@ -385,12 +387,13 @@ public abstract class JsRuntimeChalBaseJCP extends JsChallengeProvider {
 
             return new Script(
                     scriptType,
-                    ScriptVariant.fromString(data.getVariant()),
+                    ScriptVariant.fromString(data.variant()),
                     ScriptSource.CACHE,
-                    data.getVersion() != null ? data.getVersion() : "unknown",
-                    data.getCode()
+                    data.version() != null ? data.version() : "unknown",
+                    data.code()
             );
         } catch (CacheError e) {
+            Logger.printInfo(() -> "Could not read cached challenge solver: " + scriptType.getValue(), e);
             return null;
         }
     }

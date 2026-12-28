@@ -21,9 +21,8 @@ import java.util.Arrays;
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.ResourceUtils;
 import app.morphe.extension.shared.Utils;
-import app.morphe.extension.shared.spoof.SpoofAppVersionPatch;
 import app.morphe.extension.youtube.innertube.OnTheGoOuterClass.MenuItemElement;
-import app.morphe.extension.youtube.patches.VersionCheckPatch;
+import app.morphe.extension.youtube.patches.spoof.SpoofAppVersionPatch;
 import app.morphe.extension.youtube.patches.utils.FlyoutUtils;
 import app.morphe.extension.youtube.settings.Settings;
 
@@ -47,17 +46,9 @@ public final class OnTheGoPatch {
     private static final byte BROWSE_PARAMS_TAG = 0x1A;
 
     /**
-     * Largest length that is a single byte varint.
-     */
-    private static final int MAX_SINGLE_BYTE_LENGTH = 127;
-
-    private static final boolean USE_EXPERIMENTAL_ICONS = VersionCheckPatch.IS_20_31_OR_GREATER
-            && !SpoofAppVersionPatch.isSpoofingToLessThan("20.31.00");
-
-    /**
      * Icon of the On-the-go item of the app, for the item that is added if the menu has none.
      */
-    private static final String MENU_ITEM_ICON = USE_EXPERIMENTAL_ICONS
+    private static final String MENU_ITEM_ICON = SpoofAppVersionPatch.HAS_EXPERIMENTAL_ICONS
             ? "yt_outline_experimental_headset_vd_theme_24"
             : "yt_outline_headset_black_24";
 
@@ -73,8 +64,10 @@ public final class OnTheGoPatch {
      * and notification have seek back and seek forward buttons.
      */
     public interface OnTheGoState {
-        // Method is added during patching.
+        // Methods are added during patching.
         void patch_setOnTheGoActive(boolean active);
+
+        boolean patch_isOnTheGoActive();
     }
 
     /**
@@ -99,6 +92,7 @@ public final class OnTheGoPatch {
     @Nullable
     private static volatile SeekLength seekLength;
 
+    @SuppressWarnings("SameReturnValue")
     public static boolean isPatchIncluded() {
         return false; // Modified during patching.
     }
@@ -106,14 +100,14 @@ public final class OnTheGoPatch {
     /**
      * Injection point.
      */
-    public static void setOnTheGoState(OnTheGoState state) {
+    public static void setOnTheGoState(@Nullable OnTheGoState state) {
         onTheGoState = state;
     }
 
     /**
      * Injection point.
      */
-    public static void setSeekLength(SeekLength length) {
+    public static void setSeekLength(@Nullable SeekLength length) {
         seekLength = length;
     }
 
@@ -136,9 +130,29 @@ public final class OnTheGoPatch {
     }
 
     /**
+     * If the On-the-go panel of Morphe is open.
+     */
+    private static volatile boolean onTheGoActive;
+
+    /**
+     * The On-the-go state of the app is also active while the On-the-go panel of the app is open,
+     * which Premium accounts open from the On-the-go item of the video player menu.
+     *
+     * @return If an On-the-go panel is open.
+     */
+    public static boolean isOnTheGoActive() {
+        if (onTheGoActive) {
+            return true;
+        }
+        OnTheGoState state = onTheGoState;
+        return state != null && state.patch_isOnTheGoActive();
+    }
+
+    /**
      * Turns the On-the-go media controls of the app on or off.
      */
     static void setOnTheGoActive(boolean active) {
+        onTheGoActive = active;
         OnTheGoState state = onTheGoState;
         if (state != null) {
             Logger.printDebug(() -> "Setting On-the-go media controls active: " + active);
@@ -248,7 +262,7 @@ public final class OnTheGoPatch {
 
         final int paramsLength = bytes[paramsTagIndex + 1];
         final int end = paramsTagIndex + 2 + paramsLength;
-        if (paramsLength <= 0 || paramsLength > MAX_SINGLE_BYTE_LENGTH || end > bytes.length) {
+        if (paramsLength <= 0 || end > bytes.length) {
             return null;
         }
 
@@ -263,7 +277,7 @@ public final class OnTheGoPatch {
      * @return If the command is the upsell of the On-the-go menu item, and the Morphe panel is shown instead.
      */
     public static boolean onCommand(MessageLite command) {
-        final byte[] request = upsellRequest;
+        byte[] request = upsellRequest;
         if (request == null || !Settings.ON_THE_GO.get()) {
             return false;
         }

@@ -7,8 +7,11 @@
 
 package app.morphe.extension.music.patches.jam;
 
-import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+
+import app.morphe.extension.music.shared.VideoInformation;
+import app.morphe.extension.shared.innertube.utils.ProtoWriter;
 
 /**
  * Minimal protobuf adapter for the native YT Music queue endpoints used by Jam.
@@ -51,7 +54,7 @@ public final class QueueCommand {
             field(watch, 2);
             byte[] video = field(watch, VIDEO_ID_FIELD);
             String id = new String(video, StandardCharsets.US_ASCII);
-            return id.matches("[A-Za-z0-9_-]{11}") ? id : null;
+            return VideoInformation.isVideoId(id) ? id : null;
         } catch (RuntimeException e) {
             return null;
         }
@@ -71,31 +74,21 @@ public final class QueueCommand {
 
     public static byte[] watch(String video) {
         if (
-            video == null || !video.matches("[A-Za-z0-9_-]{11}")
+            !VideoInformation.isVideoId(video)
         ) throw new IllegalArgumentException("Invalid video ID");
-        ByteArrayOutputStream body = new ByteArrayOutputStream(),
-            endpoint = new ByteArrayOutputStream();
-        bytes(body, VIDEO_ID_FIELD, video.getBytes(StandardCharsets.US_ASCII));
-        bytes(endpoint, WATCH_ENDPOINT_FIELD, body.toByteArray());
-        return endpoint.toByteArray();
+        return new ProtoWriter()
+            .writeMessage(WATCH_ENDPOINT_FIELD, new ProtoWriter().writeString(VIDEO_ID_FIELD, video))
+            .toByteArray();
     }
 
     /** Native music/get_queue context used to load the selected track's participant-side options. */
     public static byte[] menuRequest(String video) {
         if (
-            video == null || !video.matches("[A-Za-z0-9_-]{11}")
+            !VideoInformation.isVideoId(video)
         ) throw new IllegalArgumentException("Invalid video ID");
-        ByteArrayOutputStream context = new ByteArrayOutputStream(),
-            request = new ByteArrayOutputStream(),
-            endpoint = new ByteArrayOutputStream();
-        bytes(
-            context,
-            VIDEO_ID_FIELD,
-            video.getBytes(StandardCharsets.US_ASCII)
-        );
-        bytes(request, QUEUE_EDIT_TARGET_FIELD, context.toByteArray());
-        bytes(endpoint, QUEUE_EDIT_ENDPOINT_FIELD, request.toByteArray());
-        return endpoint.toByteArray();
+        ProtoWriter context = new ProtoWriter().writeString(VIDEO_ID_FIELD, video);
+        ProtoWriter request = new ProtoWriter().writeMessage(QUEUE_EDIT_TARGET_FIELD, context);
+        return new ProtoWriter().writeMessage(QUEUE_EDIT_ENDPOINT_FIELD, request).toByteArray();
     }
 
     /** Read only a single online track; callers reject other enqueue forms during Jam. */
@@ -111,7 +104,7 @@ public final class QueueCommand {
             byte[] video = field(target, VIDEO_ID_FIELD);
             if (video == null) return null;
             String id = new String(video, StandardCharsets.US_ASCII);
-            if (!id.matches("[A-Za-z0-9_-]{11}")) return null;
+            if (!VideoInformation.isVideoId(id)) return null;
             int mode = integer(operation, QUEUE_EDIT_MODE_FIELD);
             return mode == MODE_PLAY_NEXT || mode == MODE_ADD
                 ? new String[] {
@@ -151,7 +144,7 @@ public final class QueueCommand {
                 if (
                     length < 0 || length > data.length - at[0]
                 ) throw new IllegalArgumentException();
-                if (number == wanted) value = java.util.Arrays.copyOfRange(
+                if (number == wanted) value = Arrays.copyOfRange(
                     data,
                     at[0],
                     at[0] + (int) length
@@ -181,42 +174,16 @@ public final class QueueCommand {
     }
 
     public static byte[] encode(String videoId, boolean playNext) {
-        if (videoId == null || !videoId.matches("[A-Za-z0-9_-]{11}")) {
+        if (!VideoInformation.isVideoId(videoId)) {
             throw new IllegalArgumentException(
                 "Enter an 11-character YouTube video ID"
             );
         }
-        ByteArrayOutputStream target = new ByteArrayOutputStream();
-        bytes(
-            target,
-            VIDEO_ID_FIELD,
-            videoId.getBytes(StandardCharsets.US_ASCII)
-        );
         // Do not set target field 3: that selects the downloaded/local-media route.
-        ByteArrayOutputStream operation = new ByteArrayOutputStream();
-        bytes(operation, QUEUE_EDIT_TARGET_FIELD, target.toByteArray());
-        varint(operation, QUEUE_EDIT_MODE_FIELD << 3);
-        varint(operation, playNext ? MODE_PLAY_NEXT : MODE_ADD);
-        ByteArrayOutputStream endpoint = new ByteArrayOutputStream();
-        bytes(endpoint, QUEUE_EDIT_ENDPOINT_FIELD, operation.toByteArray());
-        return endpoint.toByteArray();
-    }
-
-    private static void bytes(
-        ByteArrayOutputStream out,
-        int field,
-        byte[] value
-    ) {
-        varint(out, (field << 3) | 2);
-        varint(out, value.length);
-        out.write(value, 0, value.length);
-    }
-
-    private static void varint(ByteArrayOutputStream out, int value) {
-        while ((value & ~0x7f) != 0) {
-            out.write((value & 0x7f) | 0x80);
-            value >>>= 7;
-        }
-        out.write(value);
+        ProtoWriter target = new ProtoWriter().writeString(VIDEO_ID_FIELD, videoId);
+        ProtoWriter operation = new ProtoWriter()
+            .writeMessage(QUEUE_EDIT_TARGET_FIELD, target)
+            .writeVarint(QUEUE_EDIT_MODE_FIELD, playNext ? MODE_PLAY_NEXT : MODE_ADD);
+        return new ProtoWriter().writeMessage(QUEUE_EDIT_ENDPOINT_FIELD, operation).toByteArray();
     }
 }

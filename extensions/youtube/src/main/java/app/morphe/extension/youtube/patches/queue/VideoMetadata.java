@@ -17,8 +17,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 import app.morphe.extension.youtube.innertube.queue.QueueCardRenderer;
-import app.morphe.extension.youtube.innertube.queue.PlaylistQueueRenderer;
-import app.morphe.extension.youtube.innertube.queue.PlaylistQueueRenderer.ColorPalette;
+import app.morphe.extension.shared.innertube.queue.PlaylistQueueRenderer;
+import app.morphe.extension.shared.innertube.queue.PlaylistQueueRenderer.ColorPalette;
+import app.morphe.extension.shared.innertube.utils.InnertubeText;
+import app.morphe.extension.shared.utils.JsonUtils;
+import app.morphe.extension.youtube.patches.VideoInformation;
 
 /** Server-supplied display data for a native playlist row. */
 record VideoMetadata(String videoId, String title, String channelName, String videoInfo, String duration,
@@ -113,7 +116,7 @@ record VideoMetadata(String videoId, String title, String channelName, String vi
             return null;
         }
         String videoId = url.substring(WATCH_URL_PREFIX.length()).split("&", 2)[0];
-        if (!PlaylistQueue.isVideoId(videoId)) {
+        if (!VideoInformation.isVideoId(videoId)) {
             return null;
         }
 
@@ -158,37 +161,32 @@ record VideoMetadata(String videoId, String title, String channelName, String vi
     /** Native search cards provide the full byline, including collaborating channels. */
     @Nullable
     static VideoMetadata fromSearch(JSONObject response, String videoId) {
-        JSONObject contents = response.optJSONObject("contents");
-        JSONObject sections = contents == null ? null : contents.optJSONObject("sectionListRenderer");
-        var sectionItems = sections == null ? null : sections.optJSONArray("contents");
+        var sectionItems = JsonUtils.findArray(response, "contents", "sectionListRenderer", "contents");
         if (sectionItems == null) {
             return null;
         }
-        for (int sectionIndex = 0; sectionIndex < sectionItems.length(); sectionIndex++) {
-            JSONObject section = sectionItems.optJSONObject(sectionIndex);
-            JSONObject itemSection = section == null ? null : section.optJSONObject("itemSectionRenderer");
-            var items = itemSection == null ? null : itemSection.optJSONArray("contents");
+        for (JSONObject section : JsonUtils.objects(sectionItems)) {
+            var items = JsonUtils.findArray(section, "itemSectionRenderer", "contents");
             if (items == null) {
                 continue;
             }
-            for (int index = 0; index < items.length(); index++) {
-                JSONObject item = items.optJSONObject(index);
-                JSONObject video = item == null ? null : item.optJSONObject("compactVideoRenderer");
+            for (JSONObject item : JsonUtils.objects(items)) {
+                JSONObject video = JsonUtils.findObject(item, "compactVideoRenderer");
                 if (video == null || !videoId.equals(video.optString("videoId"))) {
                     continue;
                 }
-                String title = text(video.optJSONObject("title"));
-                String channel = text(video.optJSONObject("longBylineText"));
+                String title = InnertubeText.of(video.optJSONObject("title"));
+                String channel = InnertubeText.of(video.optJSONObject("longBylineText"));
                 boolean fullByline = !channel.isEmpty();
                 if (channel.isEmpty()) {
-                    channel = text(video.optJSONObject("shortBylineText"));
+                    channel = InnertubeText.of(video.optJSONObject("shortBylineText"));
                 }
                 if (title.isEmpty() || channel.isEmpty()) {
                     continue;
                 }
                 List<String> info = new ArrayList<>();
-                String views = text(video.optJSONObject("shortViewCountText"));
-                String age = text(video.optJSONObject("publishedTimeText"));
+                String views = InnertubeText.of(video.optJSONObject("shortViewCountText"));
+                String age = InnertubeText.of(video.optJSONObject("publishedTimeText"));
                 if (!views.isEmpty()) {
                     info.add(views);
                 }
@@ -196,33 +194,11 @@ record VideoMetadata(String videoId, String title, String channelName, String vi
                     info.add(age);
                 }
                 return new VideoMetadata(videoId, title, channel, String.join(METADATA_SEPARATOR, info),
-                        text(video.optJSONObject("lengthText")), fullByline);
+                        InnertubeText.of(video.optJSONObject("lengthText")), fullByline);
             }
         }
 
         return null;
-    }
-
-    static String text(JSONObject text) {
-        if (text == null) {
-            return "";
-        }
-        String simple = text.optString("simpleText", "");
-        if (!simple.isEmpty()) {
-            return simple;
-        }
-        var runs = text.optJSONArray("runs");
-        StringBuilder result = new StringBuilder();
-        if (runs != null) {
-            for (int index = 0; index < runs.length(); index++) {
-                JSONObject run = runs.optJSONObject(index);
-                if (run != null) {
-                    result.append(run.optString("text", ""));
-                }
-            }
-        }
-
-        return result.toString();
     }
 
     boolean isComplete() {

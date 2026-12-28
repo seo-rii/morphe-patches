@@ -15,8 +15,6 @@ import org.json.JSONObject;
 
 import java.io.IOException;
 import java.net.HttpURLConnection;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Locale;
@@ -32,6 +30,8 @@ import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
 import app.morphe.extension.shared.requests.Requester;
 import app.morphe.extension.shared.requests.Route;
+import app.morphe.extension.shared.utils.HashUtils;
+import app.morphe.extension.shared.utils.JsonUtils;
 import app.morphe.extension.youtube.settings.Settings;
 
 /**
@@ -41,6 +41,7 @@ import app.morphe.extension.youtube.settings.Settings;
  * <p>
  * The title and the thumbnail of a video are fetched with a single request.
  */
+@SuppressWarnings("unused")
 public final class DeArrowBrandingRequest {
 
     /**
@@ -52,13 +53,16 @@ public final class DeArrowBrandingRequest {
         }
     }
 
-    private static final String API_URL = "https://sponsor.ajay.app";
+    static final String API_URL = "https://sponsor.ajay.app";
+
+    private static final Route GET_BRANDING = new Route(Route.Method.GET, "/api/branding?videoID={video_id}");
 
     /**
-     * Videos are requested by the start of the SHA-256 hash of the video id,
-     * so the server does not know which video is shown.
+     * Used if anonymized. Videos are requested by the start of the SHA-256 hash of the video id,
+     * so the server does not know which video is shown. The server responds with all videos
+     * that have the hash prefix, so it is slower.
      */
-    private static final Route GET_BRANDING = new Route(Route.Method.GET, "/api/branding/{hash_prefix}");
+    private static final Route GET_BRANDING_HASH_PREFIX = new Route(Route.Method.GET, "/api/branding/{hash_prefix}");
 
     /**
      * The '>' at the start of each word of a title, separated by spaces.
@@ -92,12 +96,13 @@ public final class DeArrowBrandingRequest {
         }
 
         /**
-         * @param originalTitle The original title, or null if not needed or it failed to fetch.
+         * @param videoId       The video id of this title.
+         * @param originalTitle The original title, or null if not needed, or it failed to fetch.
          * @return The DeArrow title, or null if the video has no DeArrow title, DeArrow keeps
          *         the original title, or casual mode shows the original title.
          */
         @Nullable
-        public String titleFor(@Nullable String originalTitle) {
+        public String titleFor(String videoId, @Nullable String originalTitle) {
             if (title == null) {
                 return null;
             }
@@ -106,7 +111,7 @@ public final class DeArrowBrandingRequest {
                 Logger.printDebug(() -> "Casual mode shows the original title instead of: " + title);
                 return null;
             }
-            fetchedTitles.add(title);
+            fetchedTitles.put(title, videoId);
             return title;
         }
     }
@@ -129,20 +134,28 @@ public final class DeArrowBrandingRequest {
             Collections.synchronizedMap(Utils.createSizeRestrictedMap(1000));
 
     /**
-     * DeArrow titles that were fetched. Titles replaced before they are laid out
-     * are only known by their text.
+     * DeArrow title -> video id, of the DeArrow titles that were fetched.
+     * Titles replaced before they are laid out are only known by their text.
      */
-    private static final Set<String> fetchedTitles = Collections.newSetFromMap(
-            Collections.synchronizedMap(Utils.createSizeRestrictedMap(1000)));
+    private static final Map<String, String> fetchedTitles =
+            Collections.synchronizedMap(Utils.createSizeRestrictedMap(1000));
 
     private DeArrowBrandingRequest() {
     }
 
     /**
-     * @return If the title is a DeArrow title that was fetched.
+     * @return The video id of the DeArrow title, or null if the title is not a DeArrow title that was fetched.
      */
-    public static boolean isDeArrowTitle(String title) {
-        return fetchedTitles.contains(title);
+    @Nullable
+    public static String getVideoIdOfTitle(String title) {
+        return fetchedTitles.get(title);
+    }
+
+    /**
+     * Removes the fetched branding of the video, so it is fetched again, such as after voting on its titles.
+     */
+    public static void removeFromCache(String videoId) {
+        cache.remove(videoId);
     }
 
     /**
@@ -183,6 +196,19 @@ public final class DeArrowBrandingRequest {
         return null;
     }
 
+    /**
+     * Does not start fetching the branding. Can be called on any thread.
+     *
+     * @return If the video has a DeArrow thumbnail, or false if the branding is not yet fetched.
+     */
+    static boolean hasThumbnailIfFetched(String videoId) {
+        CompletableFuture<Branding> future = cache.get(videoId);
+        if (future == null || !future.isDone() || future.isCompletedExceptionally()) {
+            return false;
+        }
+        return future.getNow(Branding.NONE).thumbnailTime() != null;
+    }
+
     private static CompletableFuture<Branding> fetch(String videoId) {
         synchronized (cache) {
             CompletableFuture<Branding> future = cache.get(videoId);
@@ -215,16 +241,22 @@ public final class DeArrowBrandingRequest {
      * @throws IOException If the branding failed to fetch, so it can be fetched again later.
      */
     private static Branding fetchBranding(String videoId) throws IOException {
+        final boolean anonymize = Settings.DEARROW_ANONYMIZE.get();
         Route.CompiledRoute route;
         try {
-            byte[] hash = MessageDigest.getInstance("SHA-256").digest(videoId.getBytes(StandardCharsets.UTF_8));
-            // The first 4 hex characters of the hash.
-            route = GET_BRANDING.compile(String.format(Locale.US, "%02x%02x", hash[0], hash[1]));
+            if (anonymize) {
+                // The first 4 hex characters of the hash.
+                route = GET_BRANDING_HASH_PREFIX.compile(
+                        HashUtils.hashHex(HashUtils.SHA_256, videoId).substring(0, 4));
+            } else {
+                route = GET_BRANDING.compile(videoId);
+            }
         } catch (Exception ex) {
             Logger.printException(() -> "fetchBranding failure", ex);
             return Branding.NONE;
         }
 
+        final long startTime = System.currentTimeMillis();
         final int responseCode;
         HttpURLConnection connection;
         try {
@@ -238,8 +270,9 @@ public final class DeArrowBrandingRequest {
             throw ex;
         }
 
-        // No video with the hash prefix has DeArrow data.
+        // The video, or every video with the hash prefix, has no DeArrow data.
         if (responseCode == 404) {
+            logRequestTime(videoId, anonymize, responseCode, startTime);
             return Branding.NONE;
         }
         if (responseCode != Requester.HTTP_STATUS_CODE_SUCCESS) {
@@ -248,7 +281,10 @@ public final class DeArrowBrandingRequest {
         }
 
         try {
-            JSONObject branding = Requester.parseJSONObject(connection).optJSONObject(videoId);
+            JSONObject response = Requester.parseJSONObject(connection);
+            logRequestTime(videoId, anonymize, responseCode, startTime);
+            // A hash prefix response has the branding of each video with the prefix.
+            JSONObject branding = anonymize ? response.optJSONObject(videoId) : response;
             if (branding == null) {
                 return Branding.NONE;
             }
@@ -264,6 +300,12 @@ public final class DeArrowBrandingRequest {
         }
     }
 
+    private static void logRequestTime(String videoId, boolean anonymize, int responseCode, long startTime) {
+        final long time = System.currentTimeMillis() - startTime;
+        Logger.printDebug(() -> "DeArrow branding request of: " + videoId + (anonymize ? " (anonymized)" : "")
+                + " response code: " + responseCode + " took: " + time + "ms");
+    }
+
     /**
      * The server sorts the submissions by votes. As done by the DeArrow extension, the first submission
      * that is locked or not downvoted is used. If that submission is the original,
@@ -276,8 +318,7 @@ public final class DeArrowBrandingRequest {
         if (submissions == null) {
             return null;
         }
-        for (int i = 0, length = submissions.length(); i < length; i++) {
-            JSONObject submission = submissions.optJSONObject(i);
+        for (JSONObject submission : JsonUtils.objects(submissions)) {
             if (submission == null || (!submission.optBoolean("locked") && submission.optInt("votes") < 0)) {
                 continue;
             }
@@ -293,9 +334,17 @@ public final class DeArrowBrandingRequest {
             return null;
         }
 
-        // Words that are not auto formatted by the DeArrow extension start with '>'.
-        String text = FORMATTER_OVERRIDE_PATTERN.matcher(title.optString("title")).replaceAll("$1").trim();
+        String text = formatTitle(title.optString("title"));
         return text.isEmpty() ? null : text;
+    }
+
+    /**
+     * Words that are not auto formatted by the DeArrow extension start with '>'.
+     *
+     * @return The title as shown, without the '>' characters.
+     */
+    static String formatTitle(String submittedTitle) {
+        return FORMATTER_OVERRIDE_PATTERN.matcher(submittedTitle).replaceAll("$1").trim();
     }
 
     /**

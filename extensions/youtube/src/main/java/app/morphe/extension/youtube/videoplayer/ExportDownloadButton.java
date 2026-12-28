@@ -15,7 +15,7 @@ import androidx.annotation.Nullable;
 
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.ResourceUtils;
-import app.morphe.extension.youtube.patches.OfflineVideoExporter;
+import app.morphe.extension.shared.patches.OfflineVideoExporter;
 import app.morphe.extension.youtube.patches.utils.FlyoutUtils;
 import app.morphe.extension.youtube.settings.Settings;
 
@@ -36,6 +36,7 @@ public final class ExportDownloadButton {
     private ExportDownloadButton() {
     }
 
+    @SuppressWarnings("SameReturnValue")
     public static boolean isPatchIncluded() {
         return false; // Modified during patching.
     }
@@ -53,7 +54,7 @@ public final class ExportDownloadButton {
             }
 
             // The menus of the downloads list have no video id, but they have a delete item.
-            final String videoId = menuVideoId.isEmpty()
+            String videoId = menuVideoId.isEmpty()
                     && FlyoutUtils.hasVisibleFlyoutButton(DELETE_DOWNLOAD_BUTTON)
                     ? FlyoutUtils.getFlyoutThumbnailVideoId()
                     : menuVideoId;

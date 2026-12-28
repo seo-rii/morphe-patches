@@ -1,4 +1,9 @@
-/* Copyright 2026 Morphe. See the included NOTICE file for GPLv3 Section 7 terms that apply to this code. */
+/*
+ * Copyright 2026 Morphe.
+ * https://github.com/MorpheApp/morphe-patches/pull/4439
+ *
+ * See the included NOTICE file for GPLv3 Section 7 terms that apply to this code.
+ */
 
 package app.morphe.extension.music.patches.lyrics;
 
@@ -39,6 +44,7 @@ public class LyricsMatchTest {
                 null, null, null, null, null, null, null);
     }
 
+    @SuppressWarnings("SameParameterValue")
     private static Lyrics lyricsWithRaw(String provider, String rawFormat, LyricsLine... lines) {
         return new Lyrics(List.of(lines), provider, true,
                 null, null, null, null, rawFormat, "lrc", null);
@@ -99,6 +105,69 @@ public class LyricsMatchTest {
         Lyrics lyrics = lyrics("TestProvider",
                 LyricsFixtures.line(0, "Test Artist - Test Title"));
         assertFalse(LyricsMatch.isValidLyrics(lyrics, track));
+    }
+
+    @Test
+    public void formatProviderName_nullAndIdBecomeDisplayName() {
+        assertEquals("Spicy Lyrics", LyricsMatch.formatProviderName(null));
+        assertEquals("Spicy Lyrics", LyricsMatch.formatProviderName("SpicyLyrics"));
+        assertEquals("Spicy Lyrics", LyricsMatch.formatProviderName("Spicy Lyrics"));
+    }
+
+    @Test
+    public void formatProviderName_keepsOfficialViaAttribution() {
+        assertEquals("Spicy Lyrics (via Apple Music)",
+                LyricsMatch.formatProviderName("Spicy Lyrics (via Apple Music)"));
+        assertEquals("Spicy Lyrics (via Spotify)",
+                LyricsMatch.formatProviderName("Spicy Lyrics (via Spotify)"));
+        assertEquals("Spicy Lyrics (via Tidal)",
+                LyricsMatch.formatProviderName("Spicy Lyrics (via Tidal)"));
+        assertEquals("Spicy Lyrics (via YouTube Music)",
+                LyricsMatch.formatProviderName("Spicy Lyrics (via YouTube Music)"));
+    }
+
+    @Test
+    public void formatProviderName_unifiesRmmRevivalAttribution() {
+        assertEquals("Spicy Lyrics (via RMM Revival)",
+                LyricsMatch.formatProviderName("RMM Revival (via SpicyLyrics)"));
+        assertEquals("Spicy Lyrics (via RMM Revival)",
+                LyricsMatch.formatProviderName("RMM Revival"));
+        assertEquals("Spicy Lyrics (via RMM Revival)",
+                LyricsMatch.formatProviderName("Spicy Lyrics (via RMM Revival)"));
+    }
+
+    @Test
+    public void formatProviderName_otherProvidersAndEmptyStayUnchanged() {
+        assertEquals("Genius", LyricsMatch.formatProviderName("Genius"));
+        assertEquals("LRCLib", LyricsMatch.formatProviderName("LRCLib"));
+        assertEquals("", LyricsMatch.formatProviderName(""));
+    }
+
+    @Test
+    public void formatProviderNameKeepsOtherViaQualifiers() {
+        assertEquals("Spicy Lyrics (via Apple Music)",
+                LyricsMatch.formatProviderName("SpicyLyrics (via Apple Music)"));
+        assertEquals("Spicy Lyrics (via Lyrically)",
+                LyricsMatch.formatProviderName("Spicy Lyrics (via Lyrically)"));
+    }
+
+    @Test
+    public void cacheSourceForFoldsSpicyNamesToOneKey() {
+        assertEquals("SpicyLyrics", LyricsMatch.cacheSourceFor(
+                lyrics("Spicy Lyrics (via Apple Music)", LyricsFixtures.line(0, "Hello"))));
+        assertEquals("SpicyLyrics", LyricsMatch.cacheSourceFor(
+                lyrics("Spicy Lyrics (via RMM Revival)", LyricsFixtures.line(0, "Hello"))));
+        assertEquals("SpicyLyrics", LyricsMatch.cacheSourceFor(
+                lyrics("RMM Revival", LyricsFixtures.line(0, "Hello"))));
+    }
+
+    @Test
+    public void lyricsConstructorNormalizesProviderName() {
+        Lyrics via = lyrics("Spicy Lyrics (via Apple Music)", LyricsFixtures.line(0, "Hello"));
+        assertEquals("Spicy Lyrics (via Apple Music)", via.providerName());
+        Lyrics rmm = lyrics("RMM Revival (via SpicyLyrics)", LyricsFixtures.line(0, "Hello"));
+        assertEquals("Spicy Lyrics (via RMM Revival)", rmm.providerName());
+        assertTrue(LyricsMatch.isSpicyLyricsName(rmm.providerName()));
     }
 
     // ---- cacheSourceFor ----
@@ -237,8 +306,8 @@ public class LyricsMatchTest {
     }
 
     @Test
-    public void isBlindProvider_binilyricsReturnsTrue() {
-        assertTrue(LyricsMatch.isBlindProvider(provider("BiniLyrics")));
+    public void isBlindProvider_lyricsPlusReturnsTrue() {
+        assertTrue(LyricsMatch.isBlindProvider(provider("LyricsPlus")));
     }
 
     @Test

@@ -73,6 +73,14 @@ public final class SeriesTrackerPatch {
     }
 
     /**
+     * Autoplay control leaves the next video to an active series session, which follows the
+     * series order.
+     */
+    public static boolean hasActiveSession() {
+        return ENABLED && SeriesPlayback.active();
+    }
+
+    /**
      * Injection point.
      *
      * @return If the app navigation to another video must be skipped.
@@ -94,7 +102,7 @@ public final class SeriesTrackerPatch {
         if (!NAVIGATION_BUTTON || button != NavigationBar.NavigationButton.SERIES) return;
         try {
             // Series player button icon, filled when selected like the other buttons.
-            final String suffix = Utils.appIsUsingBoldIcons() ? "_bold" : "";
+            String suffix = Utils.appIsUsingBoldIcons() ? "_bold" : "";
             StateListDrawable drawable = new StateListDrawable();
             drawable.addState(new int[]{android.R.attr.state_selected},
                     ResourceUtils.getDrawable("morphe_series_tracker_button_fill" + suffix));

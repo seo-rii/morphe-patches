@@ -31,7 +31,6 @@ import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.methodCall
 import app.morphe.patcher.patch.Option
-import app.morphe.patcher.patch.OptionException
 import app.morphe.patcher.patch.booleanOption
 import app.morphe.patcher.patch.packageMetadata
 import app.morphe.patcher.patch.patch
@@ -44,7 +43,85 @@ import java.util.logging.Logger
 
 private const val PACKAGE_NAME_REDDIT = "com.reddit.frontpage"
 
+/**
+ * Android package name rules: at least two segments separated by dots,
+ * each segment starts with a letter and contains only letters, digits and underscores.
+ */
+private val VALID_PACKAGE_NAME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$")
+private val WHITESPACE_REGEX = Regex("\\s+")
+private val INVALID_PACKAGE_NAME_CHARACTER_REGEX = Regex("[^a-zA-Z0-9_]")
+
+/**
+ * Prefix added to a package name segment that does not start with a letter.
+ */
+private const val FIXED_SEGMENT_PREFIX = "app"
+
+/**
+ * Segment appended to a package name that needed fixes other than replacing whitespace.
+ */
+private const val FIXED_PACKAGE_NAME_SUFFIX = "fixedname"
+
 private lateinit var packageNameOption: Option<String>
+
+/**
+ * Fixes a package name that does not follow the Android package name rules.
+ * Whitespace is replaced with underscores and empty segments are removed.
+ * Other invalid characters are replaced with underscores, and segments not starting
+ * with a letter are given a prefix. If any of those fixes were needed, or the name
+ * has only one segment, then ".fixedname" is appended.
+ *
+ * @return The package name if it is already valid, otherwise the fixed package name.
+ */
+internal fun fixPackageName(packageName: String): String {
+    if (packageName.matches(VALID_PACKAGE_NAME_REGEX)) return packageName
+
+    var appendSuffix = false
+
+    val segments = packageName.split('.').mapNotNull { segment ->
+        var fixedSegment = segment.trim().replace(WHITESPACE_REGEX, "_")
+        if (fixedSegment.isEmpty()) return@mapNotNull null
+
+        if (fixedSegment.contains(INVALID_PACKAGE_NAME_CHARACTER_REGEX)) {
+            fixedSegment = fixedSegment.replace(INVALID_PACKAGE_NAME_CHARACTER_REGEX, "_")
+            appendSuffix = true
+        }
+
+        if (!fixedSegment.first().isAsciiLetter()) {
+            fixedSegment = FIXED_SEGMENT_PREFIX + fixedSegment
+            appendSuffix = true
+        }
+
+        fixedSegment
+    }
+
+    if (appendSuffix || segments.size < 2) {
+        return (segments + FIXED_PACKAGE_NAME_SUFFIX).joinToString(".")
+    }
+
+    return segments.joinToString(".")
+}
+
+private fun Char.isAsciiLetter() = this in 'a'..'z' || this in 'A'..'Z'
+
+/**
+ * @return The package name option value. If the user provided package name is not valid, it is fixed,
+ *         a warning is logged, and the option is updated to the fixed name.
+ */
+private fun getPackageNameOptionValue(): String {
+    val packageName = packageNameOption.value!!
+    if (packageName == packageNameOption.default) return packageName
+
+    val fixedPackageName = fixPackageName(packageName)
+    if (fixedPackageName != packageName) {
+        Logger.getLogger(cloneAppPatch::class.java.name).warning(
+            "Package name \"$packageName\" is not a valid Android package name. " +
+                    "Using \"$fixedPackageName\" instead."
+        )
+        packageNameOption.value = fixedPackageName
+    }
+
+    return fixedPackageName
+}
 
 /**
  * Set the package name to use.
@@ -52,10 +129,9 @@ private lateinit var packageNameOption: Option<String>
  *
  * @param fallbackPackageName The package name to use if the user has not already specified a package name.
  * @return The package name that was set.
- * @throws OptionException.ValueValidationException If the package name is invalid.
  */
 fun setOrGetFallbackPackageName(fallbackPackageName: String): String {
-    val packageName = packageNameOption.value!!
+    val packageName = getPackageNameOptionValue()
 
     return if (packageName == packageNameOption.default) {
         fallbackPackageName.also { packageNameOption.value = it }
@@ -65,8 +141,19 @@ fun setOrGetFallbackPackageName(fallbackPackageName: String): String {
 }
 
 /**
+ * Changes the package name to use, for a patch that only works with certain package names.
+ * Must be called when the patch executes, because other patches use the package name when they finalize.
+ *
+ * @param packageName A valid package name.
+ */
+internal fun setPackageName(packageName: String) {
+    packageNameOption.value = packageName
+}
+
+/**
  * Selectively changes usage of Context.getPackageName() to the original package name.
  */
+@Suppress("SameParameterValue")
 private fun applyGetPackageName(oldPackageName: String, classToChange: String) {
     val filter = methodCall(
         opcode = Opcode.INVOKE_VIRTUAL,
@@ -98,7 +185,6 @@ private fun applyGetPackageName(oldPackageName: String, classToChange: String) {
     }
 }
 
-@Suppress("unused")
 val cloneAppPatch = patch(
     name = "Clone app",
     description = "Changes the app package name to allow installing the same app multiple times. " +
@@ -112,10 +198,13 @@ val cloneAppPatch = patch(
         default = "Default",
         values = mapOf("Default" to "Default"),
         title = "Package name",
-        description = "Package name to use for the cloned app.",
+        description = "Package name to use for the cloned app. For YouTube and YouTube Music, " +
+                "\"MicroG support\" adds \"app.morphe.\" to the start if the name does not have it, " +
+                "unless it is the original package name of the app.",
         required = true,
     ) {
-        it == "Default" || it!!.matches(Regex("^[a-z]\\w*(\\.[a-z]\\w*)+$"))
+        // Invalid package names are fixed during patching. Only reject names with no usable text.
+        it!!.split('.').any { segment -> segment.isNotBlank() }
     }
 
     val updatePermissionsOption = booleanOption(
@@ -135,9 +224,9 @@ val cloneAppPatch = patch(
     )
 
     fun getReplacementPackageName(originalPackageName: String) : String {
-        val replacementPackageName = packageNameOption.value
+        val replacementPackageName = getPackageNameOptionValue()
         return if (replacementPackageName != packageNameOption.default) {
-            replacementPackageName!!
+            replacementPackageName
         } else {
             "$originalPackageName.morphe"
         }
@@ -189,22 +278,39 @@ val cloneAppPatch = patch(
 
         val applyUpdatePermissions : Boolean
         val applyUpdateProviders : Boolean
+        // Declare each provider under both its original and its new authority.
+        val keepOriginalAuthorities : Boolean
 
         // Override user options with known working values for specific apps.
         when (packageName) {
             PACKAGE_NAME_REDDIT -> {
                 applyUpdatePermissions = true
                 applyUpdateProviders = true
+                keepOriginalAuthorities = false
+            }
+            "com.google.android.apps.photos" -> {
+                // The photo editor saves through an authority built from getPackageName(),
+                // while other code hard-codes the original authorities, so both must resolve.
+                applyUpdatePermissions = false
+                applyUpdateProviders = true
+                keepOriginalAuthorities = true
+
+                Logger.getLogger(this::class.java.name).warning(
+                    "Cloned Google Photos still declares the original provider authorities " +
+                            "and cannot be installed alongside the original app."
+                )
             }
             "com.google.android.youtube", "com.google.android.apps.youtube.music",
-            "com.google.android.apps.photos", "com.google.android.apps.magazines" -> {
-                // Permissions and providers are updated by "GmsCore support" patch
+            "com.google.android.apps.magazines" -> {
+                // Permissions and providers are updated by "MicroG support" patch
                 applyUpdatePermissions = false
                 applyUpdateProviders = false
+                keepOriginalAuthorities = false
             }
             else -> {
                 applyUpdatePermissions = updatePermissionsOption.value!!
                 applyUpdateProviders = updateProvidersOption.value!!
+                keepOriginalAuthorities = false
             }
         }
 
@@ -234,16 +340,19 @@ val cloneAppPatch = patch(
             if (applyUpdateProviders) {
                 for (provider in manifest.elements("provider")) {
                     val authorities = provider.attribute("android:authorities").orEmpty().split(';')
-                    val newAuthorities = authorities.map {
-                        when {
-                            it.startsWith("$packageName.") -> it.replaceFirst(packageName, newPackageName)
-                            it.startsWith('@') -> {
-                                providerStringResources.add(it.removePrefix("@string/"))
-                                it
+                    val newAuthorities = authorities.flatMap { authority ->
+                        val renamed = when {
+                            authority.startsWith("$packageName.") -> authority.replaceFirst(packageName, newPackageName)
+                            authority.startsWith('@') -> {
+                                // Renaming the string would drop the original authority. Code that
+                                // reads the string still gets the same value as the manifest.
+                                if (!keepOriginalAuthorities) providerStringResources.add(authority.removePrefix("@string/"))
+                                authority
                             }
-                            else -> "${newPackageName}_$it"
+                            else -> "${newPackageName}_$authority"
                         }
-                    }
+                        if (keepOriginalAuthorities) listOf(authority, renamed) else listOf(renamed)
+                    }.distinct()
                     provider.setAttribute("android:authorities", newAuthorities.joinToString(";"))
                 }
             }

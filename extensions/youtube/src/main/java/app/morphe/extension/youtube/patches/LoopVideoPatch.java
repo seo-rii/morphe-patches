@@ -42,6 +42,11 @@ public class LoopVideoPatch {
 
     private static WeakReference<SleepTimerController> sleepTimerControllerRef = new WeakReference<>(null);
 
+    @SuppressWarnings("SameReturnValue")
+    public static boolean isPatchIncluded() {
+        return false; // Modified during patching.
+    }
+
     /**
      * Injection point.
      */
@@ -82,7 +87,7 @@ public class LoopVideoPatch {
         if (!Settings.LOOP_VIDEO.get() || !isRangeActive()) return;
 
         // Clear range if the video has changed since it was set.
-        final String currentVideoId = VideoInformation.getVideoId();
+        String currentVideoId = VideoInformation.getVideoId();
         if (!rangeVideoId.isEmpty() && !rangeVideoId.equals(currentVideoId)) {
             clearRange();
             Settings.LOOP_VIDEO.save(false);
@@ -109,10 +114,11 @@ public class LoopVideoPatch {
                     && status != null && "ENDED".equals(status.name());
 
             if (isEnded) {
-                if (isSleepTimerEndingVideo()) {
+                if (isSleepTimerEndingVideo() || LoopCountPatch.isLoopCountReached()) {
                     return false;
                 }
 
+                LoopCountPatch.onVideoLooped();
                 return VideoInformation.seekTo(isRangeActive()
                         // Fallback: if the video truly ended while range is active (videoTimeChanged was too slow),
                         // seek to range start so the end screen is dismissed.

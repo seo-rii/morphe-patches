@@ -14,23 +14,21 @@ import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
-import app.morphe.patcher.util.findFreeRegister
+import app.morphe.patcher.util.addMethod
+import app.morphe.patcher.util.addPatchInterface
 import app.morphe.patcher.util.matchAllMethodIndicesForEach
 import app.morphe.patcher.util.registersUsed
-import app.morphe.patches.shared.misc.settings.preference.SwitchPreference
 import app.morphe.patches.youtube.misc.extension.sharedExtensionPatch
 import app.morphe.patches.youtube.misc.settings.settingsPatch
-import app.morphe.util.addInstructionsAtControlFlowLabel
-import app.morphe.util.findInstructionIndicesReversedOrThrow
-import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 
 private const val EXTENSION_CLASS =
-    "Lapp/morphe/extension/youtube/patches/AutoTranslateCaptionsPatch;"
+    "Lapp/morphe/extension/youtube/patches/captions/AutoTranslateCaptionsPatch;"
 private const val EXTENSION_CAPTION_TRACK_INTERFACE =
-    $$"Lapp/morphe/extension/youtube/patches/AutoTranslateCaptionsPatch$CaptionTrackInterface;"
+    $$"Lapp/morphe/extension/youtube/patches/captions/AutoTranslateCaptionsPatch$CaptionTrackInterface;"
 private const val PREFERRED_CAPTION_TRACK_INTERFACE =
-    $$"Lapp/morphe/extension/youtube/patches/PreferredCaptionLanguagePatch$CaptionTrackInterface;"
+    $$"Lapp/morphe/extension/youtube/patches/captions/PreferredCaptionLanguagePatch$CaptionTrackInterface;"
 
 internal val autoTranslateCaptionsPatch = patch(
     description = "Adds an option to add more auto-translate languages and sort the languages by name."
@@ -42,10 +40,6 @@ internal val autoTranslateCaptionsPatch = patch(
     )
 
     execute {
-        settingsMenuCaptionGroup.add(
-            SwitchPreference("morphe_auto_translate_additional_languages", summary = true)
-        )
-
         val labelField = CaptionTrackBuilderBuildFingerprint.instructionMatches[0]
             .fieldReference
         val urlField = CaptionTracksManagerAutoTranslateTracksFingerprint.instructionMatches[0]
@@ -57,13 +51,11 @@ internal val autoTranslateCaptionsPatch = patch(
 
         // Add interface and helper methods to allow extension code to call obfuscated code.
         mutableClassDefBy(CaptionTrackBuilderBuildFingerprint.method.returnType).apply {
-            interfaces.add(EXTENSION_CAPTION_TRACK_INTERFACE)
-
             // 20.x tracks are an abstract class, and the url field is in the subclass.
-            addHelperMethod(
+            addPatchInterface(
+                EXTENSION_CAPTION_TRACK_INTERFACE,
                 "patch_getUrl",
-                "Ljava/lang/String;",
-                smali = """
+                """
                     move-object v0, p0
                     check-cast v0, ${urlField.definingClass}
                     iget-object v0, v0, $urlField
@@ -71,16 +63,10 @@ internal val autoTranslateCaptionsPatch = patch(
                 """
             )
 
-            addHelperMethod(
-                "patch_copyTranslation",
+            addPatchInterface(
                 EXTENSION_CAPTION_TRACK_INTERFACE,
-                listOf(
-                    "Ljava/lang/String;",
-                    "Ljava/lang/String;",
-                    "Ljava/lang/String;",
-                    "Ljava/lang/CharSequence;"
-                ),
-                smali = """
+                "patch_copyTranslation",
+                """
                     new-instance v0, ${CaptionTrackBuilderBuildFingerprint.classDef.type}
                     invoke-direct { v0, p0 }, ${CaptionTrackBuilderCopyConstructorFingerprint.method}
                     invoke-virtual { v0, p1 }, $setLanguageCodeMethod
@@ -100,26 +86,54 @@ internal val autoTranslateCaptionsPatch = patch(
         val translationSource = "${directTracks.definingClass}->patch_getTranslationSource()" +
                 CaptionTrackBuilderBuildFingerprint.method.returnType
         // Keep both original getters intact. The adapter calls them once and cannot call itself.
-        CaptionTracksManagerDirectTracksFingerprint.classDef.addHelperMethod(
-            "patch_getAutoTranslateTracks", "Ljava/util/List;", freeRegisters = 3,
+        CaptionTracksManagerDirectTracksFingerprint.classDef.addMethod(
+            name = "patch_getAutoTranslateTracks",
+            accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
+            returnType = "Ljava/util/List;",
             smali = """
                 invoke-virtual { p0 }, $autoTracks
                 move-result-object v0
+                if-eqz v0, :done
+                invoke-static {}, $EXTENSION_CLASS->expandTranslations()Z
+                move-result v1
+                if-eqz v1, :done
+                invoke-interface { v0 }, Ljava/util/List;->isEmpty()Z
+                move-result v1
+                if-eqz v1, :native
                 invoke-virtual { p0 }, $directTracks
                 move-result-object v1
+                goto :source
+                :native
+                const/4 v1, 0x0
+                :source
                 invoke-virtual { p0 }, $translationSource
                 move-result-object v2
                 invoke-static { v0, v1, v2 }, $EXTENSION_CLASS->restoreTranslationTracks(Ljava/util/List;Ljava/util/List;$PREFERRED_CAPTION_TRACK_INTERFACE)Ljava/util/List;
                 move-result-object v0
+                :done
                 return-object v0
             """
         )
 
         val adapter = "${directTracks.definingClass}->patch_getAutoTranslateTracks()Ljava/util/List;"
-        // Route the UI getter and the existing preferred-language interface getter through it.
+        CaptionTracksManagerDirectTracksFingerprint.classDef.addMethod(
+            name = "patch_getAutoTranslateMenuTracks",
+            accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
+            returnType = "Ljava/util/List;",
+            smali = """
+                invoke-virtual { p0 }, $adapter
+                move-result-object v0
+                invoke-static { v0 }, $EXTENSION_CLASS->prioritizeMenuTracks(Ljava/util/List;)Ljava/util/List;
+                move-result-object v0
+                return-object v0
+            """
+        )
+        val menuAdapter = "${directTracks.definingClass}->patch_getAutoTranslateMenuTracks()Ljava/util/List;"
+        // Favorites change the menu order without changing the automatic track ranking.
         AutoTranslateTracksCallFingerprint.matchAllMethodIndicesForEach { index ->
             val register = getInstruction(index).registersUsed[0]
-            replaceInstruction(index, "invoke-virtual/range { v$register .. v$register }, $adapter")
+            val getter = if (name == "patch_getAutoTranslateCaptionTracks") adapter else menuAdapter
+            replaceInstruction(index, "invoke-virtual { v$register }, $getter")
         }
 
         // Reuse YouTube's localized option factory and preserve its remaining native checks.
@@ -127,30 +141,21 @@ internal val autoTranslateCaptionsPatch = patch(
             val countMatch = instructionMatches[1]
             val count = countMatch.getInstruction<OneRegisterInstruction>().registerA
             val result = instructionMatches.last().getInstruction<OneRegisterInstruction>().registerA
-            val source = method.findFreeRegister(countMatch.index + 1, count, result)
             method.addInstructions(
                 countMatch.index + 1,
                 """
-                    invoke-virtual/range { p0 .. p0 }, $translationSource
-                    move-result-object v$source
-                    invoke-static { v$count, v$result, v$source }, $EXTENSION_CLASS->getTranslationCount(ILjava/util/List;$PREFERRED_CAPTION_TRACK_INTERFACE)I
+                    if-gtz v$count, :done
+                    invoke-static {}, $EXTENSION_CLASS->expandTranslations()Z
+                    move-result t0
+                    if-eqz t0, :done
+                    invoke-virtual { p0 }, $translationSource
+                    move-result-object t0
+                    invoke-static { v$count, v$result, t0 }, $EXTENSION_CLASS->getTranslationCount(ILjava/util/List;$PREFERRED_CAPTION_TRACK_INTERFACE)I
                     move-result v$count
+                    :done
+                    nop
                 """
             )
-        }
-
-        CaptionTracksManagerAutoTranslateTracksFingerprint.method.apply {
-            findInstructionIndicesReversedOrThrow(Opcode.RETURN_OBJECT).forEach { index ->
-                val register = getInstruction<OneRegisterInstruction>(index).registerA
-
-                addInstructionsAtControlFlowLabel(
-                    index,
-                    """
-                        invoke-static { v$register }, $EXTENSION_CLASS->addTranslationLanguages(Ljava/util/List;)Ljava/util/List;
-                        move-result-object v$register
-                    """
-                )
-            }
         }
     }
 }

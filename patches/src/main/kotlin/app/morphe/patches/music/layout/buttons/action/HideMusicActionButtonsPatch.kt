@@ -7,9 +7,8 @@
 
 package app.morphe.patches.music.layout.buttons.action
 
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.patch
-import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod.Companion.toMutable
+import app.morphe.patcher.util.addPatchInterface
 import app.morphe.patches.music.misc.extension.sharedExtensionPatch
 import app.morphe.patches.music.misc.litho.filter.lithoFilterPatch
 import app.morphe.patches.music.misc.litho.node.treeNodeElementHookPatch
@@ -18,11 +17,9 @@ import app.morphe.patches.music.misc.settings.settingsPatch
 import app.morphe.patches.music.shared.Constants.COMPATIBILITY_YOUTUBE_MUSIC
 import app.morphe.patches.shared.misc.litho.filter.addLithoFilter
 import app.morphe.patches.shared.misc.litho.node.hookTreeNodeResult
+import app.morphe.patches.shared.misc.proto.ParsedMessageEncodeFingerprint
 import app.morphe.patches.shared.misc.settings.preference.PreferenceScreenPreference
 import app.morphe.patches.shared.misc.settings.preference.SwitchPreference
-import com.android.tools.smali.dexlib2.AccessFlags
-import com.android.tools.smali.dexlib2.builder.MutableMethodImplementation
-import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
 
 private const val ACTION_BUTTONS_FILTER =
     "Lapp/morphe/extension/music/patches/components/MusicActionButtonsFilter;"
@@ -48,10 +45,11 @@ val hideMusicActionButtonsPatch = patch(
         PreferenceScreen.PLAYER.addPreferences(
             PreferenceScreenPreference(
                 key = "morphe_music_action_buttons_screen",
+                titleKey = "morphe_action_buttons_screen_title",
                 preferences = setOf(
-                    SwitchPreference("morphe_music_hide_action_bar"),
-                    SwitchPreference("morphe_music_hide_like_dislike_button"),
-                    SwitchPreference("morphe_music_hide_comments_button"),
+                    SwitchPreference("morphe_music_hide_action_bar", titleKey = "morphe_hide_action_bar_title"),
+                    SwitchPreference("morphe_music_hide_like_dislike_button", titleKey = "morphe_hide_like_dislike_button_title"),
+                    SwitchPreference("morphe_music_hide_comments_button", titleKey = "morphe_hide_comments_button_title"),
                     SwitchPreference("morphe_music_hide_live_chat_replay_button"),
                     SwitchPreference("morphe_music_hide_lyrics_button"),
                     SwitchPreference("morphe_music_hide_share_button"),
@@ -70,30 +68,17 @@ val hideMusicActionButtonsPatch = patch(
         // The extension iterates the reachable object graph of each tree-node entry and
         // dispatches once it lands on an instance of this interface, so we don't need to
         // hard-code obfuscated field / method names.
-        ButtonProtoBufferGetterFingerprint.let {
+        ParsedMessageEncodeFingerprint.let {
             val getterMethod = it.method
             it.classDef.apply {
-                interfaces.add(EXTENSION_BUTTON_PROTO_INTERFACE)
-                methods.add(
-                    ImmutableMethod(
-                        type,
-                        "patch_getBuffer",
-                        listOf(),
-                        "[B",
-                        AccessFlags.PUBLIC.value or AccessFlags.FINAL.value,
-                        null,
-                        null,
-                        MutableMethodImplementation(2),
-                    ).toMutable().apply {
-                        addInstructions(
-                            0,
-                            """
-                                invoke-virtual { p0 }, $type->${getterMethod.name}()[B
-                                move-result-object v0
-                                return-object v0
-                            """
-                        )
-                    }
+                addPatchInterface(
+                    EXTENSION_BUTTON_PROTO_INTERFACE,
+                    "patch_getBuffer",
+                    """
+                        invoke-virtual { p0 }, $type->${getterMethod.name}()[B
+                        move-result-object v0
+                        return-object v0
+                    """
                 )
             }
         }

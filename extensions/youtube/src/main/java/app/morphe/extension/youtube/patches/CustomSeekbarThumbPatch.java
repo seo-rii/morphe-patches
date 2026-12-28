@@ -40,6 +40,7 @@ import java.nio.file.StandardCopyOption;
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
 import app.morphe.extension.shared.ui.Dim;
+import app.morphe.extension.shared.ui.DrawableContainer;
 import app.morphe.extension.youtube.settings.Settings;
 
 /**
@@ -118,6 +119,7 @@ public final class CustomSeekbarThumbPatch {
 
     private CustomSeekbarThumbPatch() {}
 
+    @SuppressWarnings("SameReturnValue")
     public static boolean isPatchIncluded() {
         return false; // Modified during patching.
     }
@@ -169,7 +171,7 @@ public final class CustomSeekbarThumbPatch {
     /**
      * Draws a thumb scaled, using the canvas because AnimatedImageDrawable ignores the drawable bounds.
      */
-    private static final class ScaledThumbDrawable extends Drawable implements Drawable.Callback, Animatable {
+    private static final class ScaledThumbDrawable extends Drawable implements DrawableContainer, Animatable {
         private final Drawable thumb;
         private final float scale;
 
@@ -210,24 +212,10 @@ public final class CustomSeekbarThumbPatch {
             thumb.setColorFilter(colorFilter);
         }
 
+        @Deprecated
         @Override
         public int getOpacity() {
             return PixelFormat.TRANSLUCENT;
-        }
-
-        @Override
-        public void invalidateDrawable(@NonNull Drawable who) {
-            invalidateSelf();
-        }
-
-        @Override
-        public void scheduleDrawable(@NonNull Drawable who, @NonNull Runnable what, long when) {
-            scheduleSelf(what, when);
-        }
-
-        @Override
-        public void unscheduleDrawable(@NonNull Drawable who, @NonNull Runnable what) {
-            unscheduleSelf(what);
         }
 
         @Override
@@ -329,7 +317,7 @@ public final class CustomSeekbarThumbPatch {
     private static Drawable loadThumbDrawable() {
         File file = getThumbFile(Utils.getContext());
         if (!file.isFile()) {
-            // Settings were imported from a different install.
+            // Settings were imported from a different installation.
             Logger.printInfo(() -> "Custom seekbar thumb file not found");
             Settings.CUSTOM_SEEKBAR_THUMB_FILE.resetToDefault();
             // Posted to the main thread, because the seekbar is drawing.
@@ -390,11 +378,12 @@ public final class CustomSeekbarThumbPatch {
     }
 
     /**
-     * Copies a picked image to the thumb file.
+     * Copies a picked image to the thumb file. Called off the main thread, one file at a time,
+     * because every file is copied to the same temporary file.
      *
      * @return If the file is a usable image and it was saved.
      */
-    public static boolean importThumbFile(Context context, Uri uri) {
+    public static synchronized boolean importThumbFile(Context context, Uri uri) {
         File tempFile = new File(context.getFilesDir(), TEMP_THUMB_FILE_NAME);
         try {
             try (InputStream in = context.getContentResolver().openInputStream(uri)) {
@@ -423,8 +412,7 @@ public final class CustomSeekbarThumbPatch {
             Logger.printException(() -> "importThumbFile failure", ex);
             return false;
         } finally {
-            //noinspection ResultOfMethodCallIgnored
-            tempFile.delete();
+            Utils.deleteQuietly(tempFile);
         }
     }
 

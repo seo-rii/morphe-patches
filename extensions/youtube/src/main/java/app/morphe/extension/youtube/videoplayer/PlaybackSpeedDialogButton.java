@@ -10,17 +10,17 @@
 
 package app.morphe.extension.youtube.videoplayer;
 
+import static app.morphe.extension.shared.StringRef.str;
+
 import android.view.View;
 import android.widget.TextView;
-
-import androidx.annotation.Nullable;
 
 import java.lang.ref.WeakReference;
 import java.text.DecimalFormat;
 
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
-import app.morphe.extension.youtube.patches.LegacyPlayerControlsPatch;
+import app.morphe.extension.shared.settings.StringSetting;
 import app.morphe.extension.youtube.patches.VideoInformation;
 import app.morphe.extension.youtube.patches.playback.speed.CustomPlaybackSpeedPatch;
 import app.morphe.extension.youtube.settings.Settings;
@@ -28,8 +28,10 @@ import app.morphe.extension.youtube.settings.Settings;
 @SuppressWarnings("unused")
 public class PlaybackSpeedDialogButton {
 
-    @Nullable
-    private static LegacyPlayerControlButton legacy;
+    /**
+     * Two speeds closer than this are the same speed in the cycle list.
+     */
+    private static final float CYCLE_SPEED_TOLERANCE = 0.01f;
 
     private static WeakReference<TextView> overlayTextRef = new WeakReference<>(null);
 
@@ -44,13 +46,13 @@ public class PlaybackSpeedDialogButton {
      */
     public static void initializeButton(View controlsView) {
         try {
-            if (LegacyPlayerControlsPatch.RESTORE_OLD_PLAYER_BUTTONS ||
-                    !Settings.PLAYBACK_SPEED_DIALOG_BUTTON.get()) {
+            if (!Settings.PLAYBACK_SPEED_DIALOG_BUTTON.get()) {
                 return;
             }
 
-            overlayTextRef = new WeakReference<>(PlayerOverlayButton.addButtonWithTextOverlay(
+            overlayTextRef = new WeakReference<>(PlayerOverlayButton.addTextButton(
                     controlsView,
+                    PlayerButton.PLAYBACK_SPEED,
                     getOnClickListener(),
                     getOnLongClickListener()
             ));
@@ -62,32 +64,13 @@ public class PlaybackSpeedDialogButton {
         }
     }
 
-    public static void initializeLegacyButton(View controlsView) {
-        try {
-            if (!LegacyPlayerControlsPatch.RESTORE_OLD_PLAYER_BUTTONS) {
-                return;
-            }
-
-            legacy = new LegacyPlayerControlButton(
-                    controlsView,
-                    "morphe_playback_speed_dialog_button_container",
-                    "morphe_playback_speed_dialog_button",
-                    "morphe_playback_speed_dialog_button_text",
-                    null,
-                    Settings.PLAYBACK_SPEED_DIALOG_BUTTON,
-                    getOnClickListener(),
-                    getOnLongClickListener()
-            );
-
-            // Set the appropriate icon.
-            updateButtonAppearance();
-        } catch (Exception ex) {
-            Logger.printException(() -> "initializeButton failure", ex);
-        }
-    }
-
     private static View.OnLongClickListener getOnLongClickListener() {
         return view -> {
+            if (Settings.PLAYBACK_SPEED_BUTTON_CYCLE.get()) {
+                // Tap cycles, so tap and hold opens the speed menu.
+                showSpeedDialog(view);
+                return true;
+            }
             try {
                 final float defaultSpeed = Settings.PLAYBACK_SPEED_DEFAULT.get();
                 final float speed = (!Settings.REMEMBER_PLAYBACK_SPEED_LAST_SELECTED.get() ||
@@ -107,16 +90,76 @@ public class PlaybackSpeedDialogButton {
 
     private static View.OnClickListener getOnClickListener() {
         return view -> {
-            try {
-                if (Settings.RESTORE_OLD_SPEED_MENU.get()) {
-                    CustomPlaybackSpeedPatch.showOldPlaybackSpeedMenu();
-                } else {
-                    CustomPlaybackSpeedPatch.showModernCustomPlaybackSpeedDialog(view.getContext());
-                }
-            } catch (Exception ex) {
-                Logger.printException(() -> "speed button onClick failure", ex);
+            if (Settings.PLAYBACK_SPEED_BUTTON_CYCLE.get()) {
+                cycleSpeed();
+            } else {
+                showSpeedDialog(view);
             }
         };
+    }
+
+    private static void showSpeedDialog(View view) {
+        try {
+            if (Settings.RESTORE_OLD_SPEED_MENU.get()) {
+                CustomPlaybackSpeedPatch.showOldPlaybackSpeedMenu();
+            } else {
+                CustomPlaybackSpeedPatch.showModernCustomPlaybackSpeedDialog(view.getContext());
+            }
+        } catch (Exception ex) {
+            Logger.printException(() -> "showSpeedDialog failure", ex);
+        }
+    }
+
+    /**
+     * Changes to the speed after the current one in the cycle list.
+     * A current speed not in the list goes to the first one.
+     */
+    private static void cycleSpeed() {
+        try {
+            float[] speeds = loadCycleSpeeds();
+            final float current = VideoInformation.getPlaybackSpeed();
+            float next = speeds[0];
+            for (int i = 0; i < speeds.length; i++) {
+                if (Math.abs(speeds[i] - current) < CYCLE_SPEED_TOLERANCE) {
+                    next = speeds[(i + 1) % speeds.length];
+                    break;
+                }
+            }
+
+            final float speed = next;
+            Logger.printDebug(() -> "Speed button cycle: " + current + " -> " + speed);
+            // Same as a speed picked in the speed menu, including "Remember playback speed".
+            VideoInformation.setPlaybackSpeed(speed);
+        } catch (Exception ex) {
+            Logger.printException(() -> "cycleSpeed failure", ex);
+        }
+    }
+
+    /**
+     * @return The cycle speeds. An invalid list is reset to the default.
+     */
+    private static float[] loadCycleSpeeds() {
+        StringSetting setting = Settings.PLAYBACK_SPEED_BUTTON_CYCLE_SPEEDS;
+        try {
+            // Same format as the custom playback speeds,
+            // including commas for speeds in a localized format.
+            String[] speedStrings = setting.get().trim().replace(',', '.').split("\\s+");
+            float[] speeds = new float[speedStrings.length];
+            for (int i = 0; i < speedStrings.length; i++) {
+                final float speed = Float.parseFloat(speedStrings[i]);
+                // Not in the range also if the text is NaN.
+                if (!(speed > 0 && speed <= VideoInformation.PLAYBACK_SPEED_MAXIMUM)) {
+                    throw new IllegalArgumentException("Invalid speed: " + speed);
+                }
+                speeds[i] = speed;
+            }
+            return speeds;
+        } catch (IllegalArgumentException ex) { // NumberFormatException is a subclass.
+            Logger.printInfo(() -> "Invalid speed cycle list: " + setting.get(), ex);
+            Utils.showToastShort(str("morphe_playback_speed_button_cycle_speeds_invalid"));
+            setting.resetToDefault();
+            return loadCycleSpeeds();
+        }
     }
 
     /**
@@ -134,10 +177,6 @@ public class PlaybackSpeedDialogButton {
             Utils.verifyOnMainThread();
 
             String speedText = speedDecimalFormatter.format(VideoInformation.getPlaybackSpeed());
-            if (legacy != null) {
-                legacy.setTextOverlay(speedText);
-            }
-
             TextView overlay = overlayTextRef.get();
             if (overlay != null) {
                 overlay.setText(speedText);

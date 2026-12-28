@@ -13,7 +13,9 @@ import java.util.List;
 
 import app.morphe.extension.music.patches.lyrics.model.Lyrics;
 import app.morphe.extension.music.patches.lyrics.model.LyricsFilter;
+import app.morphe.extension.music.patches.lyrics.model.LyricsFilterDefaults;
 import app.morphe.extension.music.patches.lyrics.model.LyricsLine;
+import app.morphe.extension.music.patches.lyrics.model.MiniLyricsTimeline;
 import app.morphe.extension.music.patches.lyrics.model.TrackInfo;
 import app.morphe.extension.music.patches.lyrics.requests.LyricsProvider;
 import app.morphe.extension.music.settings.Settings;
@@ -32,6 +34,45 @@ public final class LyricsMatch {
         return !filtered.isEmpty();
     }
 
+    /** Whether to show that the track is an instrumental, because the lyrics say nothing else. */
+    public static boolean isInstrumental(@Nullable Lyrics lyrics, @Nullable TrackInfo track) {
+        return LyricsFilterDefaults.LYRICS_SHOW_INSTRUMENTAL.get()
+                && MiniLyricsTimeline.isInstrumentalContent(lyrics, track);
+    }
+
+    /** Whether to show that the track is an instrumental without looking for lyrics. */
+    static boolean isInstrumentalTitle(@Nullable TrackInfo track) {
+        return LyricsFilterDefaults.LYRICS_SHOW_INSTRUMENTAL.get()
+                && track != null && MiniLyricsTimeline.isInstrumentalTitle(track.title());
+    }
+
+    /** Whether a lyrics provider name refers to SpicyLyrics data, including "(via ...)" qualifiers. */
+    public static boolean isSpicyLyricsName(@Nullable String providerName) {
+        if (providerName == null) {
+            return false;
+        }
+        return providerName.startsWith("SpicyLyrics")
+                || providerName.startsWith("Spicy Lyrics")
+                || providerName.contains("RMM Revival");
+    }
+
+    public static String formatProviderName(@Nullable String providerName) {
+        if (providerName == null) {
+            return "Spicy Lyrics";
+        }
+        if (providerName.contains("RMM Revival")) {
+            return "Spicy Lyrics (via RMM Revival)";
+        }
+        if (providerName.startsWith("SpicyLyrics") || providerName.startsWith("Spicy Lyrics")) {
+            final int via = providerName.indexOf("(via ");
+            if (via >= 0) {
+                return "Spicy Lyrics " + providerName.substring(via);
+            }
+            return "Spicy Lyrics";
+        }
+        return providerName;
+    }
+
     /**
      * The id the cache stores this under: the name shown to the user, minus any qualifier such
      * as "(via Lyrically)", so the cache keeps one entry per provider.
@@ -40,7 +81,10 @@ public final class LyricsMatch {
         if (lyrics == null) {
             return "";
         }
-        final String providerName = lyrics.providerName();
+        String providerName = lyrics.providerName();
+        if (isSpicyLyricsName(providerName)) {
+            return "SpicyLyrics";
+        }
         for (String id : LyricsProviders.PROVIDER_ORDER) {
             if (providerName.equals(id)) {
                 return id;
@@ -69,9 +113,11 @@ public final class LyricsMatch {
     }
 
     /**
-     * The track the search asks with: the released audio's duration, the video minus its SponsorBlock
-     * segments, so candidates written against it pass the duration filter. With
-     * {@link Settings#LYRICS_SB_MATCHING} off none of that is requested or subtracted.
+     * Returns a copy of {@code track} with its duration reduced by the given SponsorBlock segments.
+     * <p>
+     * This aligns the video's runtime with the official audio release so that lyrics timed against
+     * the studio track can pass the duration filter. Returns {@code track} unchanged if
+     * {@link Settings#LYRICS_SB_MATCHING} is disabled or no valid segments are present.
      */
     static TrackInfo withEffectiveDuration(TrackInfo track,
                                            @Nullable List<SkipSegments.Seg> segs) {
@@ -108,7 +154,7 @@ public final class LyricsMatch {
 
     static boolean isBlindProvider(LyricsProvider provider) {
         return switch (provider.name()) {
-            case "Spotify", "AMLL", "bLyrics", "BiniLyrics", "Lyricify" -> true;
+            case "Spotify", "AMLL", "bLyrics", "LyricsPlus", "Lyricify" -> true;
             default -> false;
         };
     }

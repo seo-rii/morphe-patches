@@ -15,10 +15,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
+import app.morphe.extension.music.patches.lyrics.derive.LyricsAiEndpointConfig;
 import app.morphe.extension.music.patches.lyrics.derive.OpenAIClient;
 import app.morphe.extension.music.patches.lyrics.derive.ProcessingProviders;
 import app.morphe.extension.music.patches.lyrics.model.Lyrics;
@@ -30,6 +30,7 @@ import app.morphe.extension.music.patches.lyrics.storage.LyricsCache;
 import app.morphe.extension.music.settings.Settings;
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
+import app.morphe.extension.shared.utils.DaemonThreads;
 
 /**
  * Adds ruby, the reading of each character or word, to lyrics as the ruby of its word. Handles
@@ -43,21 +44,17 @@ public final class RubyGenerator {
     private static final String LANGUAGE_DEFAULT = "DEFAULT";
     private static final String LANGUAGE_NONE = "NONE";
 
-    private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "lyrics-ruby-generator");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final ExecutorService WORKER = DaemonThreads.newSingleThreadExecutor("lyrics-ruby-generator");
 
     private RubyGenerator() {
     }
 
     private static List<String> enabledProviders() {
-        final String rubyLanguage = Settings.LYRICS_RUBY_LANGUAGE.get();
+        String rubyLanguage = Settings.LYRICS_RUBY_LANGUAGE.get();
         if (LANGUAGE_NONE.equalsIgnoreCase(rubyLanguage)) {
             return Collections.emptyList();
         }
-        final List<String> enabled = ProcessingProviders.enabledProviders(
+        List<String> enabled = ProcessingProviders.enabledProviders(
                 Settings.LYRICS_ROMANIZATION_PROVIDERS.get(), ProcessingProviders.ROMANIZATION_ORDER);
         // Automatic only reads the ruby the source ships.
         if (LANGUAGE_DEFAULT.equalsIgnoreCase(rubyLanguage)) {
@@ -68,6 +65,35 @@ public final class RubyGenerator {
         return enabled;
     }
 
+    /** Whether any offline Japanese dictionary (Kuromoji or SudachiDict) is ready on disk. */
+    public static boolean isJapaneseDictionaryReady() {
+        return KuromojiDictStore.isReady() || JapaneseDictionaryStore.isReady();
+    }
+
+    /**
+     * Whether {@link KuromojiDictStore} should be used for Japanese analysis (either because it is
+     * the only downloaded Japanese dictionary, or because it is selected in settings when both are
+     * downloaded).
+     */
+    public static boolean useKuromojiEngine() {
+        if (!KuromojiDictStore.isReady()) {
+            return false;
+        }
+        if (!JapaneseDictionaryStore.isReady()) {
+            return true;
+        }
+        return !"sudachi".equalsIgnoreCase(Settings.LYRICS_JAPANESE_DICT_ENGINE.get());
+    }
+
+    /** Display name of the active offline Japanese dictionary, or {@code null} when none is ready. */
+    @Nullable
+    public static String activeJapaneseDictionaryName() {
+        if (useKuromojiEngine()) {
+            return KuromojiRomanizer.DICTIONARY_NAME;
+        }
+        return JapaneseDictionaryStore.isReady() ? "SudachiDict" : null;
+    }
+
     /**
      * The ruby the source ships, or none if that provider is off, plus the offline dictionary
      * readings once the dictionary is downloaded.
@@ -76,32 +102,52 @@ public final class RubyGenerator {
         if (!hasKanjiOrRuby(lyrics.lines())) {
             return lyrics;
         }
-        final String rubyLanguage = Settings.LYRICS_RUBY_LANGUAGE.get();
-        final RubyStyle style = rubyStyleFromLanguage(rubyLanguage);
+        String rubyLanguage = Settings.LYRICS_RUBY_LANGUAGE.get();
+        RubyStyle style = rubyStyleFromLanguage(rubyLanguage);
         // Automatic keeps the source's own ruby; a manual language clears it so the dictionaries
         // and AI provide every reading. If they have no reading for a word, that word stays bare
         // rather than falling back to the source's kana.
         final boolean automatic = LANGUAGE_DEFAULT.equalsIgnoreCase(rubyLanguage);
-        final Lyrics current = formatEmbeddedRuby(lyrics,
+        Lyrics current = formatEmbeddedRuby(lyrics,
                 automatic && enabledProviders().contains(ProcessingProviders.EMBEDDED), style);
         if (automatic || LANGUAGE_NONE.equalsIgnoreCase(rubyLanguage)) {
             return current;
         }
 
         // A manual language is read by its own dictionary, whichever romanization providers are on.
+        // Respect priority + fallback when both Kuromoji and SudachiDict are available.
         if (isJapaneseRubyLanguage(rubyLanguage)) {
-            final WordReadingTable table = JapaneseDictStore.table();
-            return table != null ? enrichFromDictionary(current, table, style) : current;
+            Lyrics updated = current;
+            if (useKuromojiEngine()) {
+                KuromojiTokenizer tokenizer = KuromojiDictStore.tokenizer();
+                if (tokenizer != null) {
+                    updated = KuromojiRomanizer.enrichLyricsRuby(updated, tokenizer, style);
+                }
+                WordReadingTable table = JapaneseDictionaryStore.table();
+                if (table != null && hasUnrubiedHanWords(updated)) {
+                    updated = enrichFromDictionary(updated, table, style);
+                }
+                return updated;
+            }
+            WordReadingTable table = JapaneseDictionaryStore.table();
+            if (table != null) {
+                updated = enrichFromDictionary(updated, table, style);
+            }
+            KuromojiTokenizer tokenizer = KuromojiDictStore.tokenizer();
+            if (tokenizer != null && hasUnrubiedHanWords(updated)) {
+                updated = KuromojiRomanizer.enrichLyricsRuby(updated, tokenizer, style);
+            }
+            return updated;
         }
         // What is left is a language the user added a Rime word table for.
-        final WordReadingTable words = RimeDictStore.word(rubyLanguage);
-        if (words == null || !RimeDictStore.isReady(rubyLanguage)) {
+        WordReadingTable words = RimeDictionaryStore.word(rubyLanguage);
+        if (words == null || !RimeDictionaryStore.isReady(rubyLanguage)) {
             return current;
         }
         return enrichByCharacter(current, words, text -> {
-            final String reading = lookupExactReading(text, words);
+            String reading = lookupExactReading(text, words);
             return reading != null ? reading
-                    : characterReading(text, c -> RimeDictStore.reading(c, rubyLanguage));
+                    : characterReading(text, c -> RimeDictionaryStore.reading(c, rubyLanguage));
         }, style);
     }
 
@@ -115,20 +161,12 @@ public final class RubyGenerator {
         return false;
     }
 
-    /** Ruby language asks for dictionary readings, not automatic or none. */
-    @SuppressWarnings({"ConstantValue", "unused"})
-    public static boolean hasManualRubyLanguage() {
-        final String lang = Settings.LYRICS_RUBY_LANGUAGE.get();
-        if (lang == null || lang.isEmpty()) return false;
-        return !LANGUAGE_DEFAULT.equalsIgnoreCase(lang) && !LANGUAGE_NONE.equalsIgnoreCase(lang);
-    }
-
     /**
      * Asks the enabled AI provider for the readings the lyrics still lack. The callback runs on
      * the main thread, with the lyrics unchanged if the provider gave no usable answer.
      */
     public static void requestAi(TrackInfo track, Lyrics lyrics, Callback callback) {
-        final RubyStyle style = rubyStyleFromLanguage(Settings.LYRICS_RUBY_LANGUAGE.get());
+        RubyStyle style = rubyStyleFromLanguage(Settings.LYRICS_RUBY_LANGUAGE.get());
         WORKER.execute(() -> {
             Lyrics result = lyrics;
             try {
@@ -147,20 +185,23 @@ public final class RubyGenerator {
                                 Settings.LYRICS_AI_RUBY_PROMPT.get(), "furigana",
                                 LyricsRequests.rubyLanguage(),
                                 track.title(), track.artist(), lines);
-                        ProcessingProviders.Result ai = ProcessingProviders.mapLines(provider, prompt, lines);
+                        LyricsAiEndpointConfig.Endpoint endpoint =
+                                LyricsAiEndpointConfig.effective(LyricsAiEndpointConfig.Feature.ROMANIZATION);
+                        ProcessingProviders.Result ai = ProcessingProviders.mapLines(
+                                provider, endpoint, prompt, lines);
                         if (ai == null || ai.lines() == null || ai.lines().size() != lines.size()) {
                             continue;
                         }
                         aiLines = ai.lines();
                         LyricsCache.putRubyAI(track, lyrics.providerName(), lines, aiLines, provider);
                     }
-                    result = enrichFromAiLines(lyrics, aiLines, JapaneseDictStore.table(), style);
+                    result = enrichFromAiLines(lyrics, aiLines, JapaneseDictionaryStore.table(), style);
                     break;
                 }
             } catch (Exception ex) {
                 Logger.printException(() -> "requestAi failure", ex);
             }
-            final Lyrics generated = result;
+            Lyrics generated = result;
             Utils.runOnMainThread(() -> callback.onGenerated(generated));
         });
     }
@@ -169,6 +210,23 @@ public final class RubyGenerator {
         for (LyricsLine line : lines) {
             if (ScriptDetector.contains(line.text(), Character.UnicodeScript.HAN) || hasRuby(line)) {
                 return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasUnrubiedHanWords(Lyrics lyrics) {
+        for (LyricsLine line : lyrics.lines()) {
+            if (!ScriptDetector.contains(line.text(), Character.UnicodeScript.HAN)) {
+                continue;
+            }
+            if (line.words().isEmpty()) {
+                return true;
+            }
+            for (Word word : line.words()) {
+                if (!hasRuby(word) && ScriptDetector.contains(word.text(), Character.UnicodeScript.HAN)) {
+                    return true;
+                }
             }
         }
         return false;
@@ -187,39 +245,18 @@ public final class RubyGenerator {
         return word.ruby() != null && !word.ruby().isEmpty();
     }
 
-    private static LyricsLine withWords(LyricsLine line, List<Word> words) {
-        return new LyricsLine(line.startTimeMs(), line.endTimeMs(), line.text(), words,
-                line.agentId(), line.isDuet(), line.isBG(), line.songPart());
-    }
-
-    private static Word withRuby(Word word, @Nullable String ruby) {
-        return new Word(word.startMs(), word.endMs(), word.text(), word.romaji(),
-                word.endsWithSpace(), ruby);
-    }
-
     /** Puts the source's ruby in the chosen script, or drops it when that provider is off. */
     private static Lyrics formatEmbeddedRuby(Lyrics lyrics, boolean keep, RubyStyle style) {
-        List<LyricsLine> lines = new ArrayList<>(lyrics.lines().size());
-        boolean changed = false;
-        for (LyricsLine line : lyrics.lines()) {
-            if (!hasRuby(line)) {
-                lines.add(line);
-                continue;
-            }
-            List<Word> words = new ArrayList<>(line.words().size());
-            for (Word word : line.words()) {
-                words.add(hasRuby(word)
-                        ? withRuby(word, keep ? formatRuby(word.ruby(), style) : null)
-                        : word);
-            }
-            lines.add(withWords(line, words));
-            changed = true;
-        }
-        return changed ? lyrics.withLines(lines) : lyrics;
+        return mapRuby(lyrics, ruby -> keep ? formatRuby(ruby, style) : null);
     }
 
     /** A copy of the lyrics with every word's ruby taken off, for hiding the reading. */
     public static Lyrics stripRuby(Lyrics lyrics) {
+        return mapRuby(lyrics, ruby -> null);
+    }
+
+    /** A copy of the lyrics with every ruby replaced, or the same lyrics if no word has one. */
+    private static Lyrics mapRuby(Lyrics lyrics, UnaryOperator<String> replacement) {
         List<LyricsLine> lines = new ArrayList<>(lyrics.lines().size());
         boolean changed = false;
         for (LyricsLine line : lyrics.lines()) {
@@ -229,9 +266,9 @@ public final class RubyGenerator {
             }
             List<Word> words = new ArrayList<>(line.words().size());
             for (Word word : line.words()) {
-                words.add(hasRuby(word) ? withRuby(word, null) : word);
+                words.add(hasRuby(word) ? word.withRuby(replacement.apply(word.ruby())) : word);
             }
-            lines.add(withWords(line, words));
+            lines.add(line.withWords(words));
             changed = true;
         }
         return changed ? lyrics.withLines(lines) : lyrics;
@@ -259,6 +296,11 @@ public final class RubyGenerator {
         int i = 0;
         while (i < words.size()) {
             Word word = words.get(i);
+            if (hasRuby(word)) {
+                read.add(word);
+                i++;
+                continue;
+            }
             String text = word.text().trim();
             if (!ScriptDetector.contains(text, Character.UnicodeScript.HAN)) {
                 read.add(word);
@@ -277,8 +319,8 @@ public final class RubyGenerator {
                             ? null
                             : splitPairReading(pair, KanaRomanizer.toHiragana(pairReading), table);
                     if (split != null) {
-                        read.add(withRuby(word, formatRuby(split[0], style)));
-                        read.add(withRuby(next, formatRuby(split[1], style)));
+                        read.add(word.withRuby(formatRuby(split[0], style)));
+                        read.add(next.withRuby(formatRuby(split[1], style)));
                         changed = true;
                         i += 2;
                         continue;
@@ -288,14 +330,14 @@ public final class RubyGenerator {
 
             String reading = lookupReading(text, table);
             if (reading != null) {
-                read.add(withRuby(word, formatRuby(stripOkurigana(text, reading), style)));
+                read.add(word.withRuby(formatRuby(stripOkurigana(text, reading), style)));
                 changed = true;
             } else {
                 read.add(word);
             }
             i++;
         }
-        return changed ? withWords(line, read) : line;
+        return changed ? line.withWords(read) : line;
     }
 
     /**
@@ -330,13 +372,13 @@ public final class RubyGenerator {
             String reading = ScriptDetector.contains(text, Character.UnicodeScript.HAN)
                     ? reader.apply(text) : null;
             if (reading != null) {
-                read.add(withRuby(word, formatRuby(reading, style)));
+                read.add(word.withRuby(formatRuby(reading, style)));
                 changed = true;
             } else {
                 read.add(word);
             }
         }
-        return changed ? withWords(line, read) : line;
+        return changed ? line.withWords(read) : line;
     }
 
     /** Splits every Han character into its own word, for the character-based reading. */
@@ -384,7 +426,6 @@ public final class RubyGenerator {
      * Characters the character tables do not cover are skipped, so a word that is only partly
      * covered still shows the reading of the characters that are covered.
      */
-    @SuppressWarnings("SizeReplaceableByIsEmpty")
     @Nullable
     private static String characterReading(String text, Function<Character, String> reader) {
         StringBuilder out = new StringBuilder();
@@ -392,11 +433,11 @@ public final class RubyGenerator {
             char c = text.charAt(i);
             String reading = ScriptDetector.isHan(c) ? reader.apply(c) : null;
             if (reading != null) {
-                if (out.length() > 0) out.append(' ');
+                if (Utils.isNotEmpty(out)) out.append(' ');
                 out.append(reading);
             }
         }
-        return out.length() > 0 ? out.toString() : null;
+        return Utils.isNotEmpty(out) ? out.toString() : null;
     }
 
     /**
@@ -415,9 +456,9 @@ public final class RubyGenerator {
             if (!hasRuby(word) && needsSplit(word.text(), table)) {
                 List<Word> parts = segmentText(word.text(), word.startMs(), word.endMs(), table);
                 if (parts.size() > 1) {
+                    distributeWordRomajiToParts(word, parts, table);
                     Word last = parts.get(parts.size() - 1);
-                    parts.set(parts.size() - 1, new Word(last.startMs(), last.endMs(),
-                            last.text(), last.romaji(), word.endsWithSpace(), null));
+                    parts.set(parts.size() - 1, last.withEndsWithSpace(word.endsWithSpace()));
                     expanded.addAll(parts);
                     continue;
                 }
@@ -425,6 +466,33 @@ public final class RubyGenerator {
             expanded.add(word);
         }
         return expanded;
+    }
+
+    private static void distributeWordRomajiToParts(
+            Word originalWord, List<Word> parts, @Nullable WordReadingTable table) {
+        String origRom = originalWord.romaji();
+        if (origRom == null || origRom.trim().isEmpty()) {
+            return;
+        }
+        String cleanRom = origRom.trim();
+        int count = parts.size();
+        String[] partTexts = new String[count];
+        List<String> guides = new ArrayList<>(count);
+        for (int p = 0; p < count; p++) {
+            String t = parts.get(p).text() != null ? parts.get(p).text().trim() : "";
+            partTexts[p] = t;
+            String g = "";
+            if (table != null && ScriptDetector.contains(t, Character.UnicodeScript.HAN)) {
+                String r = lookupReading(t, table);
+                if (r != null && !r.isEmpty()) {
+                    g = KanaRomanizer.romanize(r);
+                }
+            } else if (ScriptDetector.containsKana(t)) {
+                g = KanaRomanizer.romanize(t);
+            }
+            guides.add(g);
+        }
+        JapaneseMoraSplitter.assignReading(parts, cleanRom, partTexts, guides);
     }
 
     /**
@@ -660,11 +728,11 @@ public final class RubyGenerator {
                 if (reading == null) {
                     read.add(word);
                 } else {
-                    read.add(withRuby(word, formatRuby(stripOkurigana(clean, reading), style)));
+                    read.add(word.withRuby(formatRuby(stripOkurigana(clean, reading), style)));
                     changed = true;
                 }
             }
-            lines.add(changed ? withWords(line, read) : line);
+            lines.add(changed ? line.withWords(read) : line);
         }
         return lyrics.withLines(lines);
     }

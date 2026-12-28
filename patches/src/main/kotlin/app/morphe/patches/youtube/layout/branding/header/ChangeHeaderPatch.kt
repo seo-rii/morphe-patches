@@ -27,13 +27,6 @@ import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 
 private val variants = arrayOf("light", "dark")
 
-private val targetResourceDirectoryNames = mapOf(
-    "drawable-hdpi" to "194x72 px",
-    "drawable-xhdpi" to "258x96 px",
-    "drawable-xxhdpi" to "387x144 px",
-    "drawable-xxxhdpi" to "512x192 px"
-)
-
 private val logoResourceNames = arrayOf("morphe_header")
 
 private const val EXTENSION_CLASS = "Lapp/morphe/extension/youtube/patches/ChangeHeaderPatch;"
@@ -85,13 +78,11 @@ private val changeHeaderBytecodePatch = patch {
     }
 }
 
-@Suppress("unused")
 val changeHeaderPatch = baseChangeHeaderPatch(
-    targetResourceDirectoryNames = targetResourceDirectoryNames,
     variants = variants,
     logoResourceNames = logoResourceNames,
     appendVariantToLogo = true,
-    preferenceScreen = PreferenceScreen.GENERAL,
+    preferenceScreen = PreferenceScreen.APPEARANCE,
     block = {
         dependsOn(changeHeaderBytecodePatch)
         compatibleWith(COMPATIBILITY_YOUTUBE)

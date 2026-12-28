@@ -1,6 +1,8 @@
 /*
  * Copyright 2026 Morphe.
- * https://github.com/MorpheApp/morphe-patches
+ * https://github.com/MorpheApp/morphe-patches/pull/2094
+ * https://github.com/MorpheApp/morphe-patches/pull/2688
+ * https://github.com/MorpheApp/morphe-patches/pull/7017
  *
  * Original hard forked code:
  * https://github.com/ReVanced/revanced-patches/commit/724e6d61b2ecd868c1a9a37d465a688e83a74799
@@ -49,6 +51,20 @@ internal object ReloadPlayerResponseFingerprint : Fingerprint(
     custom = { _, classDef ->
         !classDef.type.endsWith($$"$CppProxy;")
     }
+)
+
+/**
+ * Native check of whether the Onesie response of a video, which the app fetches with its own player request,
+ * can be used with the streams of the player response.
+ */
+internal object OnesieResponseCompatibilityFingerprint : Fingerprint(
+    definingClass = $$"Lcom/google/android/libraries/youtube/media/interfaces/OnesieResponseSelector$CppProxy;",
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
+    returnType = "Z",
+    parameters = listOf(
+        "Ljava/lang/String;",
+        "Lcom/google/android/libraries/youtube/media/interfaces/PlayerResponseCompatibilityRequirements;"
+    )
 )
 
 private object CreateStreamingDataParentFingerprint : Fingerprint(
@@ -100,8 +116,10 @@ internal object CreateStreamingDataFingerprint : Fingerprint(
  */
 private fun playerConfigType() = CreateStreamingDataFingerprint.instructionMatches.last().fieldReference.type
 
+/**
+ * Returns a long, or 21.49+ an object.
+ */
 internal object AbrStateDataFingerprint : Fingerprint(
-    returnType = "J",
     filters = listOf(
         fieldAccess(
             opcode = Opcode.IGET_OBJECT,
@@ -284,7 +302,7 @@ internal object ReelItemWatchResponseFeatureFlagFingerprint : Fingerprint(
  * Builds a Cronet url request, which every network request of the app is made with.
  */
 internal object CronetUrlRequestBuildFingerprint : Fingerprint(
-    superclass = "Lorg/chromium/net/ExperimentalUrlRequest\$Builder;",
+    superclass = $$"Lorg/chromium/net/ExperimentalUrlRequest$Builder;",
     name = "build",
     accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
     returnType = "Lorg/chromium/net/ExperimentalUrlRequest;",
@@ -299,7 +317,7 @@ internal object CronetUrlRequestSetHttpMethodFingerprint : Fingerprint(
     classFingerprint = CronetUrlRequestBuildFingerprint,
     name = "setHttpMethod",
     accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
-    returnType = "Lorg/chromium/net/ExperimentalUrlRequest\$Builder;",
+    returnType = $$"Lorg/chromium/net/ExperimentalUrlRequest$Builder;",
     parameters = listOf("Ljava/lang/String;"),
     filters = listOf(
         fieldAccess(
@@ -377,7 +395,7 @@ internal object CronetDataSourceReadBufferFingerprint : Fingerprint(
 )
 
 /**
- * Exception of a response with an HTTP error status. For a server error, the app requests
+ * Exception to a response with an HTTP error status. For a server error, the app requests
  * the stream again from a fallback host.
  */
 internal object InvalidResponseCodeExceptionFingerprint : Fingerprint(
@@ -403,4 +421,111 @@ internal object PriorityTooLowExceptionFingerprint : Fingerprint(
     filters = listOf(
         string("Priority too low [priority=")
     )
+)
+
+/**
+ * Throws the exception to [PriorityTooLowExceptionFingerprint] if a task of a higher priority is running.
+ */
+internal object PriorityTaskManagerProceedOrThrowFingerprint : Fingerprint(
+    returnType = "V",
+    parameters = listOf("I"),
+    filters = listOf(
+        methodCall(reference = { PriorityTooLowExceptionFingerprint.originalMethod })
+    )
+)
+
+/**
+ * Opens the data source a priority data source wraps, after it checks the priority of its task.
+ * Only saved videos are transferred through a priority data source.
+ */
+internal object PriorityDataSourceOpenFingerprint : Fingerprint(
+    returnType = "J",
+    parameters = listOf("L"),
+    filters = listOf(
+        methodCall(reference = { PriorityTaskManagerProceedOrThrowFingerprint.originalMethod }),
+        methodCall(opcode = Opcode.INVOKE_INTERFACE, returnType = "J", location = MatchAfterWithin(3))
+    )
+)
+
+internal object ServiceBindIntentUtilsFingerprint : Fingerprint(
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
+    returnType = "L",
+    parameters = listOf("Ljava/lang/String;", "Ljava/util/concurrent/Executor;"),
+    filters = listOf(
+        string("ServiceBindIntentUtils"),
+        string("serviceActionBundleKey"),
+        methodCall(
+            opcode = Opcode.INVOKE_VIRTUAL,
+            smali = "Landroid/os/Bundle;->putString(Ljava/lang/String;Ljava/lang/String;)V",
+            location = MatchAfterWithin(5)
+        )
+    )
+)
+
+/**
+ * The action of the token service, in the class of the app that connects to it.
+ */
+internal object PoTokenServiceActionFingerprint : Fingerprint(
+    returnType = "Ljava/lang/String;",
+    parameters = listOf(),
+    filters = listOf(
+        string("com.google.android.gms.potokens.service.START")
+    )
+)
+
+/**
+ * Connects to any service of Google Play services. The extras are what the app sends to the service.
+ */
+internal object GetRemoteServiceFingerprint : Fingerprint(
+    returnType = "V",
+    parameters = listOf("L", "Ljava/util/Set;"),
+    filters = listOf(
+        methodCall(opcode = Opcode.INVOKE_VIRTUAL, parameters = listOf(), returnType = "Landroid/os/Bundle;"),
+        opcode(Opcode.MOVE_RESULT_OBJECT, MatchAfterImmediately()),
+        string("mServiceBroker is null, client disconnected")
+    )
+)
+
+/**
+ * Waits for the token service. The first field is how long to wait until the service is available,
+ * and the second is how long to wait for the token.
+ */
+internal object RequestPoTokenFingerprint : Fingerprint(
+    returnType = "L",
+    parameters = listOf("[B", "I", "L", "L", "L", "L"),
+    filters = listOf(
+        fieldAccess(opcode = Opcode.IGET, type = "I"),
+        fieldAccess(opcode = Opcode.IGET, type = "I"),
+        string("Generating PO Token failed.")
+    )
+)
+
+/**
+ * Matches where [RequestPoTokenFingerprint] returns the token.
+ */
+internal object ReturnPoTokenFingerprint : Fingerprint(
+    classFingerprint = RequestPoTokenFingerprint,
+    returnType = "L",
+    parameters = listOf("[B", "I", "L", "L", "L", "L"),
+    filters = listOf(
+        methodCall(smali = "Lcom/google/common/util/concurrent/ListenableFuture;->get(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;"),
+        opcode(Opcode.CHECK_CAST, location = MatchAfterWithin(1)),
+        opcode(Opcode.RETURN_OBJECT, location = MatchAfterImmediately())
+    )
+)
+
+private const val MEDIA_INTERFACES = "Lcom/google/android/libraries/youtube/media/interfaces"
+internal const val PLAYER_ERROR_CLASS = "$MEDIA_INTERFACES/QoeError;"
+
+/**
+ * The native player calls this when playback stops with an error it does not recover from.
+ */
+internal object PlayerFatalErrorFingerprint : Fingerprint(
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
+    returnType = "V",
+    parameters = listOf(PLAYER_ERROR_CLASS, "$MEDIA_INTERFACES/FallbackConfig;"),
+    custom = { _, classDef ->
+        // Older versions also have a class that passes the error to native code.
+        !classDef.type.endsWith("\$CppProxy;")
+    }
 )

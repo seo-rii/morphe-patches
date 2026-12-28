@@ -24,7 +24,9 @@ import java.util.regex.Pattern;
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.ResourceUtils;
 import app.morphe.extension.youtube.innertube.FeedCardLayoutOuterClass;
-import app.morphe.extension.youtube.innertube.queue.PlaylistQueueRenderer;
+import app.morphe.extension.shared.innertube.queue.PlaylistQueueRenderer;
+import app.morphe.extension.shared.ui.ViewParents;
+import app.morphe.extension.youtube.patches.VideoInformation;
 import app.morphe.extension.youtube.patches.utils.ProtoNode;
 
 /** Reads only the selected collection's identity, never a thumbnail's first video. */
@@ -60,7 +62,7 @@ public final class PlaylistCardSource {
     /** A generated Mix start, rather than a position in an already playing list. */
     @SuppressWarnings("BooleanMethodIsAlwaysInverted")
     static boolean isMixStart(PlaylistQueueRenderer.WatchEndpoint watch) {
-        return PlaylistQueue.isVideoId(watch.getVideoId())
+        return VideoInformation.isVideoId(watch.getVideoId())
                 && watch.getPlaylistId().startsWith(NativePlaylistQueuePatch.MIX_PLAYLIST_ID_PREFIX)
                 && !watch.hasIndex() && watch.getPlaylistSetVideoId().isEmpty();
     }
@@ -73,8 +75,7 @@ public final class PlaylistCardSource {
         }
         // Only walk the tapped card's ancestors. Its shelf buffer can contain
         // unrelated cards, but each mounted click handler retains its own command.
-        for (View view = sender; view != null && !(view instanceof RecyclerView);
-             view = view.getParent() instanceof View parent ? parent : null) {
+        for (View view = sender; view != null && !(view instanceof RecyclerView); view = ViewParents.parentOf(view)) {
             if (view.getTag(nodeInfoId) instanceof TapActions owner) {
                 Selection selection = fromTapActions(owner.patch_getPlaylistTapActions());
                 if (selection != null) {
@@ -209,7 +210,7 @@ public final class PlaylistCardSource {
                     return "";
                 }
                 case "v" -> {
-                    if (!videoId.isEmpty() || pair.length != 2 || !PlaylistQueue.isVideoId(pair[1])) {
+                    if (!videoId.isEmpty() || pair.length != 2 || !VideoInformation.isVideoId(pair[1])) {
                         return "";
                     }
                     videoId = pair[1];

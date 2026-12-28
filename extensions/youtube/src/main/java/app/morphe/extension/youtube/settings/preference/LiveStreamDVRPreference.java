@@ -10,13 +10,13 @@ package app.morphe.extension.youtube.settings.preference;
 import static app.morphe.extension.shared.StringRef.str;
 
 import android.content.Context;
-import android.preference.SwitchPreference;
 import android.util.AttributeSet;
 
+import app.morphe.extension.shared.settings.preference.BooleanSettingPreference;
 import app.morphe.extension.shared.spoof.SpoofVideoStreamsPatch;
 
 @SuppressWarnings({"deprecation", "unused"})
-public class LiveStreamDVRPreference extends SwitchPreference {
+public class LiveStreamDVRPreference extends BooleanSettingPreference {
 
     {
         // Live stream DVR is not available in SABR playback.
@@ -26,16 +26,7 @@ public class LiveStreamDVRPreference extends SwitchPreference {
         setSummary(summary);
     }
 
-    public LiveStreamDVRPreference(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
-        super(context, attrs, defStyleAttr, defStyleRes);
-    }
-    public LiveStreamDVRPreference(Context context, AttributeSet attrs, int defStyleAttr) {
-        super(context, attrs, defStyleAttr);
-    }
     public LiveStreamDVRPreference(Context context, AttributeSet attrs) {
         super(context, attrs);
-    }
-    public LiveStreamDVRPreference(Context context) {
-        super(context);
     }
 }

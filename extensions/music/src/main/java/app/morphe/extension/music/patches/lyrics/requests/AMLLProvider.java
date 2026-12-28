@@ -19,12 +19,18 @@ import app.morphe.extension.music.patches.lyrics.model.Lyrics;
 import app.morphe.extension.music.patches.lyrics.model.MetadataCleaner;
 import app.morphe.extension.music.patches.lyrics.model.TrackInfo;
 import app.morphe.extension.music.patches.lyrics.parsers.TTMLParser;
+import app.morphe.extension.music.settings.Settings;
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.requests.Requester;
+import app.morphe.extension.shared.utils.JsonUtils;
 
 public final class AMLLProvider implements LyricsProvider {
 
     private static final String BASE_URL = "https://api.amll.dev/v1/lyrics";
+
+    private static String baseUrl() {
+        return LyricsEndpoints.base(BASE_URL, Settings.AMLL_ENDPOINT.get());
+    }
 
     private static final long REQUEST_THROTTLE_MS = 500;
 
@@ -45,7 +51,7 @@ public final class AMLLProvider implements LyricsProvider {
     @Nullable
     private static String firstPath(JSONObject object) {
         for (String key : new String[]{"path", "file", "filename", "filePath"}) {
-            final String value = LyricsRequests.optString(object, key);
+            String value = JsonUtils.findString(object, key);
             if (value != null) {
                 return value;
             }
@@ -66,7 +72,7 @@ public final class AMLLProvider implements LyricsProvider {
     @Nullable
     @Override
     public FetchResult fetch(TrackInfo track) throws Exception {
-        if (track.title().isEmpty() || track.artist().isEmpty()) {
+        if (!track.hasTitleAndArtist()) {
             return null;
         }
 
@@ -93,9 +99,8 @@ public final class AMLLProvider implements LyricsProvider {
         try {
             LyricsRequests.throttle(lastRequestTime, REQUEST_THROTTLE_MS);
             getConnection = LyricsRequests.openConnection(
-                    BASE_URL + "/get?id=" + lyricId + "&format=ttml");
-            if (getConnection.getResponseCode() != Requester.HTTP_STATUS_CODE_SUCCESS) {
-                LyricsRequests.logFailure(name(), getConnection);
+                    baseUrl() + "/get?id=" + lyricId + "&format=ttml");
+            if (LyricsRequests.hasFailed(name(), getConnection)) {
                 return null;
             }
             JSONObject getRoot = Requester.parseJSONObject(getConnection);
@@ -103,14 +108,14 @@ public final class AMLLProvider implements LyricsProvider {
             if (getData == null) {
                 return null;
             }
-            String ttml = LyricsRequests.optString(getData, "lyrics");
+            String ttml = JsonUtils.findString(getData, "lyrics");
             if (ttml == null) {
                 return null;
             }
             Lyrics lyrics = TTMLParser.ttmlToLyrics(ttml, name(), sourceUrl(getData, best));
             return FetchResult.searched(lyrics,
-                    LyricsRequests.stringList(best, "musicNames"),
-                    LyricsRequests.stringList(best, "artistNames"),
+                    JsonUtils.strings(best.optJSONArray("musicNames")),
+                    JsonUtils.strings(best.optJSONArray("artistNames")),
                     0L, track);
         } finally {
             if (getConnection != null) {
@@ -125,7 +130,7 @@ public final class AMLLProvider implements LyricsProvider {
         try {
             String searchUrl = String.format(
                     "%s/search?musicName=%s&artistName=%s",
-                    BASE_URL,
+                    baseUrl(),
                     LyricsRequests.encode(title),
                     LyricsRequests.encode(artist)
             );

@@ -7,21 +7,22 @@
 
 package app.morphe.patches.music.interaction.jam
 
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
+import app.morphe.patcher.patch.classDefBy
 import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.util.addPatchInterface
 import app.morphe.patcher.util.proxy.mutableTypes.MutableClass
-import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod.Companion.toMutable
 import com.android.tools.smali.dexlib2.AccessFlags
-import com.android.tools.smali.dexlib2.builder.MutableMethodImplementation
 import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
-import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
-import com.android.tools.smali.dexlib2.immutable.ImmutableMethodParameter
 
 /** Small native access adapters. All queue and presentation policy belongs in the extension. */
-internal fun ProtoAbi.decode(bytes: String, result: String): String {
-    val registry = if (result == "v1") "v2" else "v1"
+internal fun ProtoAbi.decode(
+    bytes: String,
+    result: String,
+    registry: String = if (result == "v1") "v2" else "v1"
+): String {
     return """
         sget-object $result, $defaultInstance
         invoke-static {}, Lcom/google/protobuf/ExtensionRegistryLite;->getGeneratedRegistry()Lcom/google/protobuf/ExtensionRegistryLite;
@@ -32,87 +33,99 @@ internal fun ProtoAbi.decode(bytes: String, result: String): String {
     """
 }
 
-internal fun MutableClass.addBridge(
-    name: String,
-    parameters: List<String>,
-    returnType: String,
-    registers: Int,
-    accessFlags: Int = AccessFlags.PUBLIC.value or AccessFlags.FINAL.value,
-    body: String,
-) {
-    methods.add(
-        ImmutableMethod(
-                type,
-                name,
-                parameters.map { ImmutableMethodParameter(it, null, null) },
-                returnType,
-                accessFlags,
-                null,
-                null,
-                MutableMethodImplementation(registers),
-            )
-            .toMutable()
-            .apply { addInstructions(0, body) }
-    )
-}
-
-internal fun invokeKind(reference: MethodReference): String {
-    val owner = classDefByOrNull(reference.definingClass)
-    return when {
-        reference.name == "<init>" -> "invoke-direct"
-        reference is Method && AccessFlags.PRIVATE.isSet(reference.accessFlags) -> "invoke-direct"
-        owner != null && AccessFlags.INTERFACE.isSet(owner.accessFlags) -> "invoke-interface"
+/** The invoke instruction that calls this instance method. */
+internal val MethodReference.invokeOpcode: String
+    get() = when {
+        name == "<init>" -> "invoke-direct"
+        this is Method && AccessFlags.PRIVATE.isSet(accessFlags) -> "invoke-direct"
+        classDefByOrNull(definingClass)?.let { AccessFlags.INTERFACE.isSet(it.accessFlags) } == true ->
+            "invoke-interface"
         else -> "invoke-virtual"
     }
-}
 
-/** Expose a zero-argument native accessor, optionally on a held or opaque receiver. */
+/**
+ * Implements an interface method that calls a zero-argument native accessor
+ * on an object held in [receiverField], or on an opaque object passed as the only parameter.
+ */
 internal fun installNativeAccessor(
     owner: MutableClass,
+    interfaceName: String,
     name: String,
     accessor: MethodReference,
     receiverField: FieldReference? = null,
     opaqueReceiver: Boolean = false,
-    resultType: String = accessor.returnType,
 ) {
     require(accessor.parameterTypes.isEmpty()) {
         "Jam accessor must have no native arguments: $accessor"
     }
-    require(receiverField == null || !opaqueReceiver) { "Jam accessor has two receivers" }
-    val wide = resultType == "J" || resultType == "D"
+    require((receiverField != null) != opaqueReceiver) { "Jam accessor needs exactly one receiver" }
+    val resultType = accessor.returnType
     val suffix =
         when {
-            wide -> "-wide"
+            resultType == "J" || resultType == "D" -> "-wide"
             resultType.startsWith("L") || resultType.startsWith("[") -> "-object"
             else -> ""
         }
-    val receiver = if (opaqueReceiver) "p1" else if (receiverField != null) "v0" else "p0"
-    owner.addBridge(
+    val receiver = if (opaqueReceiver) "p1" else "v0"
+    owner.addPatchInterface(
+        interfaceName,
         name,
-        if (opaqueReceiver) listOf("Ljava/lang/Object;") else emptyList(),
-        resultType,
-        (if (wide) 2 else 1) + (if (opaqueReceiver) 2 else 1),
-        body = buildString {
+        buildString {
             if (opaqueReceiver) appendLine("check-cast p1, ${accessor.definingClass}")
             if (receiverField != null) appendLine("iget-object v0, p0, $receiverField")
-            appendLine("${invokeKind(accessor)} {$receiver}, $accessor")
+            appendLine("${accessor.invokeOpcode} {$receiver}, $accessor")
             appendLine("move-result$suffix v0")
             appendLine("return$suffix v0")
         }
     )
 }
 
-/** Expose one native reference field; type adaptation and fallback stay in Java. */
-internal fun MutableClass.addReferenceGetter(name: String, field: FieldReference) {
-    require(field.type.startsWith("L") || field.type.startsWith("["))
-    addBridge(
+/**
+ * Implements an interface method of the queue manager that returns if its queue is the local one,
+ * not the queue of a remote device.
+ */
+internal fun installIsLocalQueue(manager: MutableClass, interfaceName: String, name: String, storage: QueueStorageAbi) {
+    manager.addPatchInterface(
+        interfaceName,
         name,
-        emptyList(),
-        field.type,
-        2,
-        body = """
-            iget-object v0, p0, $field
-            return-object v0
+        """
+            iget-object v0, p0, ${storage.field}
+            ${storage.mode.invokeOpcode} {v0}, ${storage.mode}
+            move-result-object v0
+            sget-object v1, ${storage.localMode}
+            if-ne v0, v1, :remote
+            const/4 v0, 0x1
+            return v0
+            :remote
+            const/4 v0, 0x0
+            return v0
         """
     )
+}
+
+/**
+ * Makes [listenerClass] implement the app queue listener [listenerType]. Every callback calls
+ * [onQueueChanged], which tells the extension that the queue changed.
+ */
+internal fun installQueueListener(listenerType: String, listenerClass: String, onQueueChanged: String) {
+    val listener = mutableClassDefBy(listenerClass)
+    classDefBy(listenerType).methods
+        .filter { AccessFlags.ABSTRACT.isSet(it.accessFlags) }
+        .forEach { callback ->
+            val returnDefault = when (callback.returnType.first()) {
+                'V' -> "return-void"
+                'L', '[' -> "const/4 v0, 0x0\nreturn-object v0"
+                'J', 'D' -> "const-wide/16 v0, 0x0\nreturn-wide v0"
+                else -> "const/4 v0, 0x0\nreturn v0"
+            }
+            listener.addPatchInterface(
+                listenerType,
+                callback.name,
+                """
+                    invoke-static { }, $onQueueChanged
+                    $returnDefault
+                """,
+                callback.parameterTypes.map { it.toString() },
+            )
+        }
 }

@@ -9,12 +9,12 @@ package app.morphe.patches.youtube.misc.commandrouter
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
 import app.morphe.patcher.patch.patch
-import app.morphe.patches.shared.misc.bridge.addBridge
+import app.morphe.patcher.util.addPatchInterface
 import app.morphe.patches.youtube.interaction.nativeplaylistqueue.parseProtoInstructions
 import app.morphe.patches.youtube.misc.extension.sharedExtensionPatch
 
 private const val EXTENSION_CLASS = "Lapp/morphe/extension/youtube/patches/CommandRouterPatch;"
-private const val EXTENSION_COMMAND_ROUTER_INTERFACE =
+internal const val EXTENSION_COMMAND_ROUTER_INTERFACE =
     $$"Lapp/morphe/extension/youtube/patches/CommandRouterPatch$CommandRouter;"
 
 /**
@@ -32,9 +32,9 @@ internal val commandRouterHookPatch = patch(
             val executeCommandMethod = CommandRouterExecuteCommandFingerprint.method
             val commandClass = executeCommandMethod.parameterTypes.first().toString()
 
-            routerClass.interfaces.add(EXTENSION_COMMAND_ROUTER_INTERFACE)
-            routerClass.addBridge(
-                "patch_executeCommand", listOf("[B", "Ljava/util/Map;"), "V", 5,
+            routerClass.addPatchInterface(
+                EXTENSION_COMMAND_ROUTER_INTERFACE,
+                "patch_executeCommand",
                 """
                     ${parseProtoInstructions(commandClass, bytes = "p1", result = "v0", registry = "v1")}
                     check-cast v0, $commandClass

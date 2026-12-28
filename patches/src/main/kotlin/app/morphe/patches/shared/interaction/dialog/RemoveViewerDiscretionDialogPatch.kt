@@ -29,7 +29,6 @@ import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 private const val EXTENSION_CLASS =
     "Lapp/morphe/extension/shared/patches/RemoveViewerDiscretionDialogPatch;"
 
-@Suppress("unused")
 internal fun removeViewerDiscretionDialogPatch(
     block: PatchDefinition.() -> Unit,
     preferenceScreen: BasePreferenceScreen.Screen
@@ -42,7 +41,7 @@ internal fun removeViewerDiscretionDialogPatch(
 
     execute {
         preferenceScreen.addPreferences(
-            SwitchPreference("morphe_remove_viewer_discretion_dialog"),
+            SwitchPreference("morphe_remove_viewer_discretion_dialog", summary = true),
         )
 
         fun applyPatch(method: MutableMethod, instructionIndex: Int, instructionRegister: Int) {

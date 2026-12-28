@@ -19,23 +19,50 @@ import app.morphe.patcher.checkCast
 import app.morphe.patcher.fieldAccess
 import app.morphe.patcher.literal
 import app.morphe.patcher.methodCall
+import app.morphe.patcher.newInstance
 import app.morphe.patcher.opcode
 import app.morphe.patcher.parametersMatch
 import app.morphe.patcher.resource.ResourceType
 import app.morphe.patcher.resourceLiteral
 import app.morphe.patcher.string
 import app.morphe.patches.youtube.misc.navigation.ImageEnumConstructorFingerprint
+import app.morphe.patches.youtube.misc.navigation.SearchFragmentOnCreateViewFingerprint
 import app.morphe.patches.youtube.shared.ToolBarButtonFingerprint
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.iface.ClassDef
 
 internal const val PIVOT_BAR_CLASS = "Lcom/google/android/libraries/youtube/rendering/ui/pivotbar/PivotBar;"
 
-internal object WatchLaterIconEnumFingerprint : Fingerprint(
+/**
+ * Matches the static field of the icon enum value with the given name.
+ */
+internal open class IconEnumFingerprint(iconName: String) : Fingerprint(
     classFingerprint = ImageEnumConstructorFingerprint,
     filters = listOf(
-        string("WATCH_LATER"),
+        string(iconName),
         opcode(Opcode.SPUT_OBJECT, location = MatchAfterWithin(5))
+    )
+)
+
+internal object WatchLaterIconEnumFingerprint : IconEnumFingerprint("WATCH_LATER")
+
+internal object DownloadsIconEnumFingerprint : IconEnumFingerprint("OFFLINE_DOWNLOAD")
+
+internal object HistoryIconEnumFingerprint : IconEnumFingerprint("WATCH_HISTORY")
+
+/**
+ * Finds the navigation button to select for a page, from the descriptor of the page.
+ * The 'You' button is used for the pages of the local downloads library.
+ */
+internal object PagePivotIdentifierFingerprint : Fingerprint(
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
+    returnType = "Lj$/util/Optional;",
+    parameters = listOf("L"),
+    filters = listOf(
+        // Navigation endpoint the page was opened with.
+        methodCall(opcode = Opcode.INVOKE_VIRTUAL, parameters = listOf(), returnType = "L"),
+        string("FElibrary")
     )
 )
 
@@ -70,6 +97,10 @@ internal object AnimatedNavigationTabsFeatureFlagFingerprint : Fingerprint(
     )
 )
 
+/**
+ * The feed page sets with an enum of its response if the navigation bar hides while scrolling.
+ * The last match is the result of the enum conversion, and the navigation bar hides only if it is 2.
+ */
 internal object AutoHideNavigationBarOnFeedScrollingFingerprint : Fingerprint(
     accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
     returnType = "V",
@@ -79,7 +110,78 @@ internal object AutoHideNavigationBarOnFeedScrollingFingerprint : Fingerprint(
         methodCall(
             smali = "Landroid/view/ViewConfiguration;->getScaledTouchSlop()I",
             location = MatchAfterWithin(5)
-        )
+        ),
+        fieldAccess(opcode = Opcode.IGET, type = "I"),
+        methodCall(
+            opcode = Opcode.INVOKE_STATIC,
+            parameters = listOf("I"),
+            returnType = "I",
+            location = MatchAfterImmediately()
+        ),
+        opcode(Opcode.MOVE_RESULT, location = MatchAfterImmediately())
+    )
+)
+
+/**
+ * Called by any list when it scrolls, before its scroll listeners are called.
+ */
+internal object ListScrolledFingerprint : Fingerprint(
+    definingClass = "Landroid/support/v7/widget/RecyclerView;",
+    returnType = "V",
+    parameters = listOf("I", "I"),
+    filters = listOf(
+        methodCall(smali = "Landroid/support/v7/widget/RecyclerView;->onScrollChanged(IIII)V")
+    )
+)
+
+/**
+ * Scroll listener of the AI search results, which hides the navigation bar through the bottom bar controller,
+ * and through the newer controller if the feature flag is on, whatever the page sets.
+ */
+internal object SearchResultsAutoHideNavigationBarFingerprint : Fingerprint(
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
+    returnType = "V",
+    parameters = listOf("Landroid/support/v7/widget/RecyclerView;", "I", "I"),
+    filters = listOf(
+        methodCall(smali = "Ljava/lang/Math;->abs(I)I"),
+        // Bottom bar controller, which is not called if null.
+        opcode(Opcode.CHECK_CAST),
+        opcode(Opcode.IF_EQZ, location = MatchAfterImmediately()),
+        methodCall(
+            opcode = Opcode.INVOKE_INTERFACE,
+            parameters = listOf("Z", "Z"),
+            returnType = "V",
+            location = MatchAfterImmediately()
+        ),
+        // Newer bottom bar controller.
+        literal(45649805L),
+        methodCall(returnType = "Z", location = MatchAfterImmediately()),
+        opcode(Opcode.MOVE_RESULT, location = MatchAfterImmediately()),
+        methodCall(opcode = Opcode.INVOKE_VIRTUAL, parameters = listOf("Z", "Z"), returnType = "V")
+    )
+)
+
+/**
+ * Enum of the views at the bottom of the screen, such as the navigation bar and the miniplayer.
+ * The app keeps the height of each of them, and places the other views above these heights.
+ */
+internal object BottomUiEnumFingerprint : Fingerprint(
+    name = "<clinit>",
+    filters = listOf(
+        string("PIVOT_BAR"),
+        string("BOTTOM_UI"),
+        string("MINI_PLAYER")
+    )
+)
+
+/**
+ * Sets the height of one of the views at the bottom of the screen ([BottomUiEnumFingerprint]).
+ */
+internal object SetBottomUiHeightFingerprint : Fingerprint(
+    returnType = "V",
+    parameters = { listOf(BottomUiEnumFingerprint.originalClassDef.type, "I") },
+    filters = listOf(
+        methodCall(smali = "Ljava/util/EnumMap;->put(Ljava/lang/Enum;Ljava/lang/Object;)Ljava/lang/Object;")
     )
 )
 
@@ -87,8 +189,16 @@ internal object AutoHideNavigationBarOnFeedScrollingFingerprint : Fingerprint(
  * Moves the navigation bar out of the screen while the miniplayer is dragged to be dismissed.
  * Other listeners of the same drag cancel autoplay, so only the navigation bar listener is hooked.
  * Before 21.23 the method of the navigation bar for this drag is empty.
+ * 21.51+ has two of these methods, and a feature flag decides which one moves the navigation bar.
  */
 internal object AutoHideNavigationBarOnDismissMiniplayerFingerprint : Fingerprint(
+    classFingerprint = Fingerprint(
+        accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.CONSTRUCTOR),
+        filters = listOf(
+            resourceLiteral(ResourceType.DIMEN, "pivot_bar_cairo_height"),
+            resourceLiteral(ResourceType.ATTR, "actionBarSize")
+        )
+    ),
     accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
     returnType = "V",
     parameters = listOf("F"),
@@ -133,6 +243,25 @@ internal object PivotBarChangedFingerprint : Fingerprint(
 internal object CommentReplyPaddingFeatureFlagFingerprint : Fingerprint(
     filters = listOf(
         literal(45752241L)
+    )
+)
+
+/**
+ * 21.30+ Lays out the pane on the side of a page with two panes, such as the channel list of the
+ * subscriptions on a tablet. With the navigation bar covering the system navigation buttons and
+ * this flag, the pane is given the room for the navigation bar as bottom padding.
+ */
+internal object SidePaneBottomPaddingFingerprint : Fingerprint(
+    returnType = "V",
+    parameters = listOf(),
+    filters = listOf(
+        resourceLiteral(ResourceType.DIMEN, "parent_view_width_in_wide_mode"),
+        literal(45700803L),
+        methodCall(
+            definingClass = "Landroid/widget/FrameLayout;",
+            name = "setPadding",
+            location = MatchAfterWithin(15)
+        )
     )
 )
 
@@ -222,6 +351,51 @@ internal object NavigationBarBlurDrawFingerprint : Fingerprint(
 )
 
 /**
+ * Every call in [NavigationBarBlurDrawFingerprint] that draws the view behind the navigation bar
+ * into the blur. Newer targets have a second call, used when the app keeps the recorded blur
+ * until the size of the view changes.
+ */
+internal fun navigationBarBlurSourceDrawFingerprint(blurClass: ClassDef) = Fingerprint(
+    definingClass = blurClass.type,
+    name = "draw",
+    returnType = "V",
+    parameters = listOf("Landroid/graphics/Canvas;"),
+    filters = listOf(
+        methodCall(smali = "Landroid/view/View;->draw(Landroid/graphics/Canvas;)V")
+    )
+)
+
+/**
+ * The draw method of [NavigationBarBlurDrawFingerprint] that keeps the recorded blur, 21.45+.
+ * The last filter sets the field that tells the blur is recorded, right after the view is drawn into it.
+ */
+internal fun navigationBarBlurRecordedSetFingerprint(blurClass: ClassDef) = Fingerprint(
+    definingClass = blurClass.type,
+    name = "draw",
+    returnType = "V",
+    parameters = listOf("Landroid/graphics/Canvas;"),
+    filters = listOf(
+        methodCall(smali = "Landroid/view/View;->draw(Landroid/graphics/Canvas;)V"),
+        fieldAccess(opcode = Opcode.IPUT_BOOLEAN, definingClass = "this", type = "Z")
+    )
+)
+
+/**
+ * The read of the field set by [navigationBarBlurRecordedSetFingerprint], which decides if the recorded blur
+ * is drawn again instead of drawing the view into it.
+ */
+internal fun navigationBarBlurRecordedGetFingerprint(blurClass: ClassDef, recordedField: String) = Fingerprint(
+    definingClass = blurClass.type,
+    name = "draw",
+    returnType = "V",
+    parameters = listOf("Landroid/graphics/Canvas;"),
+    filters = listOf(
+        fieldAccess(opcode = Opcode.IGET_BOOLEAN, definingClass = "this", name = recordedField, type = "Z"),
+        methodCall(smali = "Landroid/view/View;->draw(Landroid/graphics/Canvas;)V")
+    )
+)
+
+/**
  * Gives the blurred background of the navigation bar its tint color, read from the theme.
  * The last filter calls the method that makes the tint paint, [NavigationBarBlurTintFingerprint].
  */
@@ -253,6 +427,24 @@ internal object NavigationBarBlurTintFingerprint : Fingerprint(
     filters = listOf(
         methodCall(smali = "Landroid/graphics/Paint;->setColor(I)V"),
         methodCall(smali = "Landroid/graphics/Paint;->setAlpha(I)V", location = MatchAfterWithin(4))
+    )
+)
+
+/**
+ * Reads the last query, which the search page shows in its text field, from the arguments of the page.
+ */
+internal object SearchFragmentOnCreateFingerprint : Fingerprint(
+    classFingerprint = SearchFragmentOnCreateViewFingerprint,
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
+    returnType = "V",
+    parameters = listOf("Landroid/os/Bundle;"),
+    filters = listOf(
+        string("query"),
+        methodCall(
+            smali = "Landroid/os/Bundle;->getString(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            location = MatchAfterWithin(3)
+        ),
+        opcode(Opcode.MOVE_RESULT_OBJECT, location = MatchAfterImmediately())
     )
 )
 
@@ -307,16 +499,8 @@ internal object SearchResultButtonVisibilityFingerprint : Fingerprint(
     )
 )
 
-private object SearchFragmentFingerprint : Fingerprint(
-    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
-    returnType = "Landroid/view/View;",
-    filters = listOf(
-        string("search-lens-button")
-    )
-)
-
 internal object SearchButtonsVisibilityFingerprint : Fingerprint(
-    classFingerprint = SearchFragmentFingerprint,
+    classFingerprint = SearchFragmentOnCreateViewFingerprint,
     accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
     returnType = "V",
     parameters = listOf("Ljava/lang/String;"),
@@ -361,7 +545,14 @@ internal object PivotBarIconOnlyRendererFingerprint : Fingerprint(
         literal(117501096L),
         literal(318370163L),
         opcode(Opcode.IF_NE, location = MatchAfterWithin(3)),
-        opcode(Opcode.CHECK_CAST, location = MatchAfterWithin(6))
+        opcode(Opcode.CHECK_CAST, location = MatchAfterWithin(6)),
+        // The button without a label.
+        methodCall(
+            opcode = Opcode.INVOKE_DIRECT_RANGE,
+            definingClass = "this",
+            name = "<init>",
+            returnType = "V"
+        )
     )
 )
 
@@ -377,6 +568,157 @@ internal object ToolBarButtonOrderFingerprint : Fingerprint(
     )
 )
 
+internal object ToolbarCastMenuItemInitializeFingerprint : Fingerprint(
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
+    returnType = "V",
+    filters = listOf(
+        resourceLiteral(ResourceType.LAYOUT, "castmediaroutebutton"),
+        methodCall(name = "setShowAsAction")
+    )
+)
+
+internal object ToolbarCastMenuItemVisibilityFingerprint : Fingerprint(
+    classFingerprint = ToolbarCastMenuItemInitializeFingerprint,
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
+    returnType = "V",
+    filters = listOf(
+        methodCall(name = "setVisible")
+    )
+)
+
+/**
+ * The toolbar Cast button is shown only when the cast icon awareness allows it, such as with a cast device nearby.
+ * Two experiments of the same feature, each read with the other. The flags are also read by the Companion button
+ * and by the awareness itself, which are not matched.
+ * 21.30+
+ */
+internal object ToolbarCastButtonAwarenessFeatureFlagFingerprint : Fingerprint(
+    classFingerprint = ToolbarCastMenuItemInitializeFingerprint,
+    filters = listOf(
+        literal(45759129L)
+    )
+)
+
+internal object ToolbarCastButtonAwarenessAlternateFeatureFlagFingerprint : Fingerprint(
+    classFingerprint = ToolbarCastMenuItemInitializeFingerprint,
+    filters = listOf(
+        literal(45758238L)
+    )
+)
+
+/**
+ * Chooses the toolbar Cast button: the Cast button, or the Companion button, see [ToolbarCompanionButtonFingerprint].
+ * The first parameter is the provider of the Cast button, and the second of the Companion button.
+ * The providers give the button with the matched method call.
+ * 21.45+
+ */
+internal object ToolbarCastButtonSelectionFingerprint : Fingerprint(
+    parameters = listOf("L", "L", "L"),
+    filters = listOf(
+        literal(45826964L),
+        literal(45690090L),
+        methodCall(
+            opcode = Opcode.INVOKE_INTERFACE,
+            parameters = listOf(),
+            returnType = "Ljava/lang/Object;"
+        )
+    )
+)
+
+/**
+ * Sets the view of the toolbar Cast button: the media route button, or the entry point button,
+ * which shows the companion icon with the cast icon awareness.
+ * 21.30+
+ */
+internal object ToolbarCastButtonViewFingerprint : Fingerprint(
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
+    returnType = "V",
+    filters = listOf(
+        literal(45690090L),
+        resourceLiteral(ResourceType.LAYOUT, "castmediaroutebutton"),
+        methodCall(name = "setShowAsAction")
+    )
+)
+
+/**
+ * The entry point button of the toolbar Cast button. The code that connects the toolbar Cast button
+ * to the cast devices calls it after the same flag as [ToolbarCastButtonViewFingerprint].
+ */
+internal object ToolbarCastEntryPointButtonFingerprint : Fingerprint(
+    parameters = listOf("Landroid/view/MenuItem;"),
+    filters = listOf(
+        methodCall(name = "getActionView"),
+        checkCast("Lcom/google/android/libraries/youtube/mdx/mediaroute/entrypoint/MdxEntryPointButton;")
+    )
+)
+
+/**
+ * The code that connects the toolbar Cast button to the cast devices. It reads the flag again,
+ * to know if the view of the button is the entry point button, see [ToolbarCastButtonViewFingerprint].
+ * 21.30+
+ */
+internal object ToolbarCastButtonConnectionFingerprint : Fingerprint(
+    filters = listOf(
+        literal(45690090L),
+        methodCall(reference = { ToolbarCastEntryPointButtonFingerprint.method })
+    )
+)
+
+/**
+ * The toolbar button that only opens the companion of the watch page, which the app adds instead of the Cast button.
+ * 21.45+
+ */
+internal object ToolbarCompanionButtonFingerprint : Fingerprint(
+    returnType = "V",
+    parameters = listOf("Landroid/view/MenuItem;", "Landroid/content/Context;"),
+    filters = listOf(
+        newInstance("Landroid/support/v7/widget/AppCompatImageButton;"),
+        resourceLiteral(ResourceType.STRING, "mdx_accessibility_cast_entry_point_name"),
+        methodCall(name = "setActionView")
+    )
+)
+
+/**
+ * The id of the Companion button, which is the id of the Cast button.
+ */
+internal object ToolbarCompanionButtonIdFingerprint : Fingerprint(
+    classFingerprint = ToolbarCompanionButtonFingerprint,
+    returnType = "I",
+    parameters = listOf(),
+    filters = listOf(
+        resourceLiteral(ResourceType.ID, "menu_cast")
+    )
+)
+
+/**
+ * Adds the buttons to the menu of a toolbar. The buttons are kept by their id.
+ */
+internal object ToolbarMenuCreateFingerprint : Fingerprint(
+    returnType = "V",
+    parameters = listOf(
+        "Landroid/view/Menu;",
+        "Landroid/view/MenuInflater;",
+        "L",
+        "Landroid/util/SparseArray;",
+        "I",
+        "Landroid/content/Context;"
+    ),
+    filters = listOf(
+        string("Unhandled menu item %s")
+    )
+)
+
+/**
+ * The view of the toolbar Cast button, which the controller of the cast devices hides while casting
+ * is not available. The method is final, so it is changed and not overridden by the subclass of the app.
+ */
+internal object MediaRouteButtonSetVisibilityFingerprint : Fingerprint(
+    definingClass = "Landroidx/mediarouter/app/MediaRouteButton;",
+    name = "setVisibility",
+    returnType = "V",
+    parameters = listOf("I")
+)
+
 internal object PivotBarRendererListFingerprint : Fingerprint(
     parameters = listOf("L"),
     returnType = "V",
@@ -389,34 +731,17 @@ internal object PivotBarRendererListFingerprint : Fingerprint(
         methodCall(
             opcode = Opcode.INVOKE_STATIC,
             parameters = listOf("L"),
-            returnType = "L"
+            returnType = "L",
+            location = MatchAfterWithin(5)
         ),
         fieldAccess(
             opcode = Opcode.IPUT_OBJECT,
             definingClass = "this",
-            type = "L"
+            type = "L",
+            location = MatchAfterWithin(5)
         ),
         // The new list is compared to the previous list.
         methodCall(smali = "Ljava/lang/Class;->isInstance(Ljava/lang/Object;)Z")
-    )
-)
-
-/**
- * Tabs of the browse response (singleColumnBrowseResultsRenderer).
- * The tab protos are converted to tab items, that are cached in a field of the class.
- */
-internal object BrowseResponseTabsFingerprint : Fingerprint(
-    interfaces = listOf("Landroid/os/Parcelable;"),
-    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL, AccessFlags.DECLARED_SYNCHRONIZED),
-    returnType = "L",
-    parameters = listOf(),
-    filters = listOf(
-        literal(58173949L),
-        methodCall(name = "stream"),
-        fieldAccess(
-            opcode = Opcode.IPUT_OBJECT,
-            definingClass = "this"
-        )
     )
 )
 
@@ -534,18 +859,23 @@ internal object SettingIntentFingerprint : Fingerprint(
     }
 )
 
-internal object GetGeneratedRegistryFingerprint : Fingerprint(
-    definingClass = EXTENSION_CLASS,
-    name = "getGeneratedRegistry",
-    accessFlags = listOf(AccessFlags.PRIVATE, AccessFlags.STATIC),
-    returnType = "Lcom/google/protobuf/ExtensionRegistryLite;",
-    parameters = listOf()
+/**
+ * Builds a proto list from a collection.
+ * It returns the type of the list that [PivotBarRendererListFingerprint] sets.
+ */
+internal object ProtoListFromCollectionFingerprint : Fingerprint(
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.STATIC),
+    returnType = { PivotBarRendererListFingerprint.instructionMatches[2].fieldReference.type },
+    parameters = listOf("Ljava/util/Collection;")
 )
 
-internal object ParseWithRegistryFingerprint : Fingerprint(
-    definingClass = EXTENSION_CLASS,
-    name = "parseWithRegistry",
-    accessFlags = listOf(AccessFlags.PRIVATE, AccessFlags.STATIC),
-    returnType = "Lcom/google/protobuf/MessageLite;",
-    parameters = listOf("Lcom/google/protobuf/MessageLite;", "[B", "Lcom/google/protobuf/ExtensionRegistryLite;")
+/**
+ * Enum constant names are obfuscated, so the icon type is found by its value.
+ * The icon type is the third parameter of [PivotBarItemProtoFactoryFingerprint].
+ */
+internal object IconTypeFromValueFingerprint : Fingerprint(
+    definingClass = { PivotBarItemProtoFactoryFingerprint.originalMethod.parameterTypes[2] },
+    isStatic = true,
+    returnType = { PivotBarItemProtoFactoryFingerprint.originalMethod.parameterTypes[2] },
+    parameters = { listOf("I") }
 )

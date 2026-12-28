@@ -127,6 +127,7 @@ public class SplashAnimationPatch {
     /**
      * If the app plays the Rive animations, which YouTube 21.30+ does.
      */
+    @SuppressWarnings("SameReturnValue")
     private static boolean isRiveIncluded() {
         return false; // Modified during patching.
     }
@@ -175,12 +176,16 @@ public class SplashAnimationPatch {
             // A gradient of a single color is a flat fill, so the same file
             // also serves as the monochrome animation.
             final int color = ThemeUtils.getAppForegroundColor();
-            final String flatColor = getColorStringArray(color);
+            String flatColor = getColorStringArray(color);
 
+            String stop = Color.red(color) / 255.0 + ", "
+                    + Color.green(color) / 255.0 + ", "
+                    + Color.blue(color) / 255.0;
+            String gradientStringArray = "[0, " + stop + ", 1, " + stop + "]";
             replaceColorsAndPlay(view, animation, Map.of(
                     BRAND_PRIMARY_COLOR, flatColor,
                     BRAND_SECONDARY_COLOR, flatColor,
-                    BRAND_GRADIENT, getGradientStringArray(color)
+                    BRAND_GRADIENT, gradientStringArray
             ), COLOR_KEYS);
         } else {
             view.patch_setAnimation(animation);
@@ -233,7 +238,7 @@ public class SplashAnimationPatch {
         String replacement = json;
 
         for (Map.Entry<String, String> entry : replacements.entrySet()) {
-            final String original = entry.getKey();
+            String original = entry.getKey();
 
             Logger.printExceptionIfDebug(() -> json.contains(original)
                     ? null
@@ -246,14 +251,6 @@ public class SplashAnimationPatch {
 
         // cacheKey is not needed since the animation will not be reused.
         view.patch_setAnimation(new ByteArrayInputStream(replacement.getBytes()), null);
-    }
-
-    private static String getGradientStringArray(int color) {
-        final String stop = Color.red(color) / 255.0 + ", "
-                + Color.green(color) / 255.0 + ", "
-                + Color.blue(color) / 255.0;
-
-        return "[0, " + stop + ", 1, " + stop + "]";
     }
 
     private static String getColorStringArray(int color) {

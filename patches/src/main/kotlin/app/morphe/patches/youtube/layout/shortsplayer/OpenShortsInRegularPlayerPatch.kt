@@ -11,6 +11,8 @@
 package app.morphe.patches.youtube.layout.shortsplayer
 
 import app.morphe.patcher.patch.patch
+import app.morphe.patches.shared.misc.request.buildRequestPatch
+import app.morphe.patches.shared.misc.request.hookBuildRequest
 import app.morphe.patches.shared.misc.settings.preference.ListPreference
 import app.morphe.patches.youtube.layout.player.fullscreen.openVideosFullscreenHookPatch
 import app.morphe.patches.youtube.misc.extension.sharedExtensionPatch
@@ -26,7 +28,6 @@ import app.morphe.patches.youtube.shared.openVideoIntentPatch
 private const val EXTENSION_CLASS =
     "Lapp/morphe/extension/youtube/patches/OpenShortsInRegularPlayerPatch;"
 
-@Suppress("unused")
 val openShortsInRegularPlayerPatch = patch(
     name = "Open Shorts in regular player",
     description = "Adds options to open Shorts in the regular video player.",
@@ -39,6 +40,7 @@ val openShortsInRegularPlayerPatch = patch(
         loadVideoHookPatch,
         navigationBarHookPatch,
         versionCheckPatch,
+        buildRequestPatch,
     )
 
     compatibleWith(COMPATIBILITY_YOUTUBE)
@@ -49,5 +51,8 @@ val openShortsInRegularPlayerPatch = patch(
         )
 
         hookVideoIntent(EXTENSION_CLASS, detectVideo = false, detectShorts = true)
+
+        // Comments of these Shorts are sent as the Shorts player sends them.
+        hookBuildRequest("$EXTENSION_CLASS->overrideRequestBody", hookBody = true)
     }
 }

@@ -11,11 +11,8 @@ import static app.morphe.extension.shared.StringRef.str;
 
 import android.app.Activity;
 import android.app.Dialog;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
-import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.graphics.BitmapFactory;
@@ -23,13 +20,14 @@ import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.util.Pair;
+import android.text.InputFilter;
+import android.util.Base64;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import app.morphe.extension.music.settings.Settings;
 import app.morphe.extension.shared.Logger;
@@ -39,6 +37,7 @@ import app.morphe.extension.shared.ui.CustomDialog;
 import app.morphe.extension.music.patches.jam.ipc.BridgeProtocol;
 import app.morphe.extension.music.patches.jam.ipc.IJamCompanion;
 import app.morphe.extension.music.patches.jam.ipc.Trust;
+import app.morphe.extension.shared.ui.Dim;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -51,9 +50,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 import org.json.JSONObject;
 
 /** Player-integrated UI, with one live shared-state feed per YTM process. */
+@SuppressWarnings("unused")
 public final class JamUI {
 
     private static final boolean ENABLED = Settings.JAM_ENABLED.get();
@@ -112,10 +113,6 @@ public final class JamUI {
             COMPANION_SERVICE = ".JamService",
             COMPANION_ACTIVITY = ".MainActivity";
 
-    static int dp(Context c, int value) {
-        return Math.round(value * c.getResources().getDisplayMetrics().density);
-    }
-
     static String capability(Context c) {
         return c.getSharedPreferences("jam", 0).getString("cap", "");
     }
@@ -146,19 +143,19 @@ public final class JamUI {
         input.setSelectAllOnFocus(true);
         input.setHint(str("morphe_music_jam_package_example"));
         input.setPadding(
-                dp(c, 24),
+                Dim.dp24,
                 input.getPaddingTop(),
-                dp(c, 24),
+                Dim.dp24,
                 input.getPaddingBottom()
         );
-        Pair<Dialog, LinearLayout> ui = createDialog(
+        CustomDialog ui = createDialog(
                 c,
                 str("morphe_music_jam_companion_package_title"),
                 str("morphe_music_jam_package_message"),
                 input,
-                str("morphe_music_jam_cancel")
+                str("morphe_cancel")
         );
-        Dialog dialog = ui.first;
+        Dialog dialog = ui.getDialog();
         addDialogButton(ui, str("morphe_music_jam_use_package"), false, () -> {
             String value = input.getText().toString().trim();
             if (!validPackage(value)) {
@@ -193,11 +190,8 @@ public final class JamUI {
     }
 
     static Activity activity(Context c) {
-        while (c instanceof ContextWrapper) {
-            if (c instanceof Activity) return (Activity) c;
-            c = ((ContextWrapper) c).getBaseContext();
-        }
-        return Utils.getActivity();
+        Activity activity = Utils.findActivity(c);
+        return activity != null ? activity : Utils.getActivity();
     }
 
     public static boolean enabled() {
@@ -276,6 +270,7 @@ public final class JamUI {
                                     new JSONObject().put("op", "VIEW")
                             );
                         } catch (Exception e) {
+                            Logger.printInfo(() -> "Could not update Jam view", e);
                             value = JamBridgeService.error(
                                     str("morphe_music_jam_disconnected")
                             );
@@ -385,7 +380,7 @@ public final class JamUI {
         }
         bind(c);
         application = c.getApplicationContext();
-        final String operation = request.optString("op");
+        String operation = request.optString("op");
         final long epoch;
         if (
                 "JOIN".equals(operation) ||
@@ -494,82 +489,62 @@ public final class JamUI {
     }
 
     /** Shared dialog styling with custom content and actions that may keep validation open. */
-    static Pair<Dialog, LinearLayout> createDialog(
+    static CustomDialog createDialog(
             Context c,
             String title,
             String message,
             View content,
             String closeLabel
     ) {
-        Pair<Dialog, LinearLayout> ui = CustomDialog.create(
-                c,
-                title,
-                message,
-                null,
-                closeLabel,
-                () -> {},
-                null,
-                null,
-                null,
-                false
-        );
+        CustomDialog.Builder builder = new CustomDialog.Builder(c)
+                .setTitle(title)
+                .setMessage(message)
+                .setOkButton(closeLabel);
         if (content != null) {
-            ScrollView scroll = new ScrollView(c);
-            scroll.setFillViewport(true);
-            scroll.addView(content);
-            // Insert before the helper's closing button row.
-            ui.second.addView(
-                    scroll,
-                    ui.second.getChildCount() - 1,
-                    new LinearLayout.LayoutParams(-1, -2)
-            );
+            builder.addScrollableContent(content);
         }
-        return ui;
+        return builder.build();
     }
 
     static void addDialogButton(
-            Pair<Dialog, LinearLayout> ui,
+            CustomDialog ui,
             String label,
             boolean dismiss,
             Runnable action
     ) {
-        Button button = CustomDialog.createButton(
-                ui.second.getContext(),
-                ui.first,
-                label,
-                action,
-                false,
-                dismiss
-        );
-        button.setMinHeight(dp(ui.second.getContext(), 48));
+        Button button = CustomDialog.createButton(ui.getContext(), label, () -> {
+            action.run();
+            if (dismiss) ui.dismiss();
+        });
+        button.setMinHeight(Dim.dp48);
         button.setSingleLine(false);
         button.setEllipsize(null);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 -1,
                 -2
         );
-        params.topMargin = dp(ui.second.getContext(), 8);
-        ui.second.addView(button, ui.second.getChildCount() - 1, params);
+        params.topMargin = Dim.dp8;
+        ui.addContent(button, params);
     }
 
     static Dialog choiceDialog(
             Context c,
             String title,
             String[] labels,
-            java.util.function.IntConsumer selected
+            IntConsumer selected
     ) {
-        Pair<Dialog, LinearLayout> ui = createDialog(
+        CustomDialog ui = createDialog(
                 c,
                 title,
                 null,
                 null,
-                str("morphe_music_jam_cancel")
+                str("morphe_cancel")
         );
         for (int i = 0; i < labels.length; i++) {
             final int index = i;
             addDialogButton(ui, labels[i], true, () -> selected.accept(index));
         }
-        return ui.first;
+        return ui.getDialog();
     }
 
     private static void startLayer(Context c) {
@@ -592,11 +567,18 @@ public final class JamUI {
         }
     }
 
+    static void showFailure(String action, Exception ex) {
+        Logger.printInfo(() -> action + " failure", ex);
+        String message = ex.getMessage();
+        Utils.showToastLong(message == null ? ex.toString() : message);
+    }
+
     static void host(Context c) {
         try {
             startLayer(c);
             edit(c, command("HOST"));
         } catch (Exception e) {
+            Logger.printInfo(() -> "Could not host Jam", e);
             setup(c);
         }
     }
@@ -622,6 +604,7 @@ public final class JamUI {
             );
             Utils.runOnMainThreadDelayed(() -> bind(c), 1500);
         } catch (Exception e) {
+            Logger.printInfo(() -> "Could not pair Jam", e);
             Utils.showToastLong(str("morphe_music_jam_install_layer_first"));
         }
     }
@@ -634,6 +617,7 @@ public final class JamUI {
                     )
             );
         } catch (Exception e) {
+            Logger.printInfo(() -> "Could not open Jam setup", e);
             Utils.showToastLong(str("morphe_music_jam_install_layer_first"));
         }
     }
@@ -641,12 +625,12 @@ public final class JamUI {
     static void join(Context c) {
         LinearLayout content = new LinearLayout(c);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(0, dp(c, 8), 0, 0);
+        content.setPadding(0, Dim.dp8, 0, 0);
         TextView hint = new TextView(c);
         hint.setText(str("morphe_music_jam_join_hint"));
         hint.setTextSize(14);
         hint.setTextColor(ThemeUtils.getAppForegroundColor());
-        hint.setPadding(0, 0, 0, dp(c, 16));
+        hint.setPadding(0, 0, 0, Dim.dp16);
         content.addView(hint);
         EditText input = CustomDialog.createEditText(c);
         input.setHint(str("morphe_music_jam_code_example"));
@@ -654,18 +638,18 @@ public final class JamUI {
         input.setTextSize(22);
         input.setTypeface(Typeface.MONOSPACE);
         input.setInputType(4097);
-        input.setFilters(new android.text.InputFilter[] {
-                new android.text.InputFilter.LengthFilter(512),
+        input.setFilters(new InputFilter[] {
+                new InputFilter.LengthFilter(512),
         });
-        content.addView(input, new LinearLayout.LayoutParams(-1, dp(c, 56)));
-        Pair<Dialog, LinearLayout> ui = createDialog(
+        content.addView(input, new LinearLayout.LayoutParams(-1, Dim.dp(56)));
+        CustomDialog ui = createDialog(
                 c,
                 str("morphe_music_jam_join_with_code"),
                 null,
                 content,
-                str("morphe_music_jam_cancel")
+                str("morphe_cancel")
         );
-        Dialog dialog = ui.first;
+        Dialog dialog = ui.getDialog();
         addDialogButton(ui, str("morphe_music_jam_scan_qr"), true, () -> {
             try {
                 Activity a = activity(c);
@@ -676,6 +660,7 @@ public final class JamUI {
                         18432
                 );
             } catch (Exception e) {
+                Logger.printInfo(() -> "Could not scan Jam code", e);
                 setup(c);
             }
         });
@@ -702,6 +687,7 @@ public final class JamUI {
                 dialog.dismiss();
                 open(c);
             } catch (Exception e) {
+                Logger.printInfo(() -> "Could not join Jam", e);
                 setup(c);
             }
         });
@@ -719,8 +705,8 @@ public final class JamUI {
                 TextView text = new TextView(c);
                 text.setText(code);
                 text.setTextSize(32);
-                text.setTypeface(android.graphics.Typeface.MONOSPACE);
-                text.setGravity(android.view.Gravity.CENTER);
+                text.setTypeface(Typeface.MONOSPACE);
+                text.setGravity(Gravity.CENTER);
                 text.setPadding(24, 32, 24, 32);
                 text.setTextIsSelectable(true);
                 long minutes = Math.max(
@@ -731,7 +717,7 @@ public final class JamUI {
                                 60000
                 );
                 text.setTextColor(ThemeUtils.getAppForegroundColor());
-                Pair<Dialog, LinearLayout> ui = createDialog(
+                CustomDialog ui = createDialog(
                         c,
                         str("morphe_music_jam_join_your_jam"),
                         String.format(
@@ -743,32 +729,22 @@ public final class JamUI {
                 );
                 addDialogButton(
                         ui,
-                        str("morphe_music_jam_copy_code"),
+                        str("morphe_copy_code"),
                         true,
-                        () ->
-                                (
-                                        (ClipboardManager) c.getSystemService(
-                                                Context.CLIPBOARD_SERVICE
-                                        )
-                                ).setPrimaryClip(
-                                        ClipData.newPlainText(
-                                                str("morphe_music_jam_code_clip"),
-                                                code
-                                        )
-                                )
+                        () -> Utils.setClipboard(code)
                 );
                 addDialogButton(ui, str("morphe_music_jam_show_qr"), true, () ->
                         showQr(c, r)
                 );
-                ui.first.show();
+                ui.show();
             } else showQr(c, r);
         });
     }
 
     private static void showQr(Context c, JSONObject r) {
-        byte[] bytes = android.util.Base64.decode(
+        byte[] bytes = Base64.decode(
                 r.optString("qr"),
-                android.util.Base64.DEFAULT
+                Base64.DEFAULT
         );
         ImageView image = new ImageView(c);
         image.setImageBitmap(
@@ -776,7 +752,7 @@ public final class JamUI {
         );
         image.setAdjustViewBounds(true);
         image.setPadding(24, 24, 24, 24);
-        Pair<Dialog, LinearLayout> ui = createDialog(
+        CustomDialog ui = createDialog(
                 c,
                 str("morphe_music_jam_invite_title"),
                 str("morphe_music_jam_invite_message"),
@@ -784,19 +760,11 @@ public final class JamUI {
                 str("morphe_music_jam_done")
         );
         addDialogButton(ui, str("morphe_music_jam_copy_link"), true, () ->
-                (
-                        (ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE)
-                ).setPrimaryClip(
-                        ClipData.newPlainText(
-                                str("morphe_music_jam_invitation_clip"),
-                                r.optString("invite")
-                        )
-                )
+                Utils.setClipboard(r.optString("invite"))
         );
-        ui.first.show();
+        ui.show();
     }
 
-    @SuppressWarnings("unused")
     public static boolean offer(YouTubeMusicBridge.QueueAccess access, byte[] bytes) {
         try {
             return offerQueueCommand(access, bytes);
@@ -836,6 +804,7 @@ public final class JamUI {
             try {
                 edit(a, command(decoded[1]).put("videoId", decoded[0]));
             } catch (Exception error) {
+                Logger.printInfo(() -> "Could not add to Jam", error);
                 unsupported();
             }
             return true;
@@ -878,6 +847,7 @@ public final class JamUI {
                                 )
                 );
             } catch (Exception e) {
+                Logger.printInfo(() -> "Jam is unavailable", e);
                 Utils.runOnMainThread(() ->
                         Utils.showToastLong(
                                 str("morphe_music_jam_unavailable_toast")

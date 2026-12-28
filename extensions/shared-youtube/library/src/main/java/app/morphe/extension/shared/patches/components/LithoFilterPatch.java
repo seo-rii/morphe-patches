@@ -21,13 +21,15 @@ import java.util.List;
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.StringTrieSearch;
 import app.morphe.extension.shared.Utils;
+import app.morphe.extension.shared.innertube.utils.ProtoPath;
+import app.morphe.extension.shared.patches.RenderNextElementsPatch;
 import app.morphe.extension.shared.settings.SharedYouTubeSettings;
 
 @SuppressWarnings("unused")
 public final class LithoFilterPatch {
 
     /**
-     * What {@link SharedYouTubeSettings#DEBUG_LITHO} logs of each Litho component.
+     * What {@link SharedYouTubeSettings#DEBUG_LITHO} logs of each Litho component and RenderNext element.
      */
     public enum LithoLogging {
         DISABLED,
@@ -45,7 +47,7 @@ public final class LithoFilterPatch {
      * Simple wrapper to pass the litho parameters through the prefix search,
      * computing accessibility string and buffer ascii strings lazily only when needed.
      */
-    private static final class LithoFilterParameters {
+    static final class LithoFilterParameters {
         final ContextInterface contextInterface;
         final String identifier;
         final CharSequence path;
@@ -54,7 +56,10 @@ public final class LithoFilterPatch {
         @Nullable
         private final String accessibilityText;
         private String accessibility;
-        final byte[] buffer;
+        @Nullable
+        private final Object element;
+        @Nullable
+        private byte[] buffer;
         private BufferAsciiStrings asciiStrings;
 
         LithoFilterParameters(ContextInterface contextInterface,
@@ -62,13 +67,34 @@ public final class LithoFilterPatch {
                               CharSequence path,
                               @Nullable String accessibilityId,
                               @Nullable String accessibilityText,
-                              byte[] buffer) {
+                              @Nullable Object element) {
             this.contextInterface = contextInterface;
             this.identifier = identifier;
             this.path = path;
             this.accessibilityId = accessibilityId;
             this.accessibilityText = accessibilityText;
-            this.buffer = buffer;
+            this.element = element;
+        }
+
+        /**
+         * The bytes of the element are encoded from its native message only when a filter
+         * of a matched identifier or path needs them. Every layout converts all its elements,
+         * and encoding each of them made every layout much slower.
+         */
+        public byte[] buffer() {
+            if (buffer == null) {
+                byte[] bytes;
+                if (element instanceof byte[] elementBytes) {
+                    bytes = elementBytes;
+                } else if (element instanceof ElementBytesInterface elementBytes) {
+                    bytes = elementBytes.patch_getElementBytes();
+                } else {
+                    bytes = null;
+                }
+                // Use an empty buffer if there is none, so the litho id/path filters that do not use a buffer still work.
+                buffer = bytes == null ? EMPTY_BYTE_ARRAY : bytes;
+            }
+            return buffer;
         }
 
         public String accessibility() {
@@ -86,7 +112,7 @@ public final class LithoFilterPatch {
 
         public BufferAsciiStrings asciiStrings() {
             if (asciiStrings == null) {
-                asciiStrings = new BufferAsciiStrings(buffer);
+                asciiStrings = new BufferAsciiStrings(buffer());
             }
             return asciiStrings;
         }
@@ -95,10 +121,7 @@ public final class LithoFilterPatch {
         @Override
         public String toString() {
             String acc = accessibility();
-            StringBuilder builder = new StringBuilder(identifier.length()
-                    + path.length()
-                    + acc.length()
-                    + buffer.length);
+            StringBuilder builder = new StringBuilder(identifier.length() + path.length() + acc.length());
 
             builder.append("ID: ");
             builder.append(identifier);
@@ -119,11 +142,33 @@ public final class LithoFilterPatch {
     }
 
     /**
+     * Interface added to the native message of an element, passed to the filter as is.
+     */
+    public interface ElementBytesInterface {
+        /**
+         * @return The encoded bytes of the element.
+         */
+        byte[] patch_getElementBytes();
+    }
+
+    /**
      * Interface added to the decorator that holds the item of a list, such as the feed.
      */
     public interface ListItemDecoratorInterface {
         @Nullable
         Object patch_getListItem();
+    }
+
+    /**
+     * Interface added to the item of an element in a list, such as the feed.
+     */
+    public interface FilteredListItemInterface {
+        /**
+         * @return If the whole element of the item is filtered.
+         */
+        boolean patch_isFiltered();
+
+        void patch_setFiltered(boolean filtered);
     }
 
     /**
@@ -133,6 +178,9 @@ public final class LithoFilterPatch {
         /**
          * Removes the item from the section, which lays itself out again without it.
          * The rows of the grids are laid out again too, also when the section is no longer a grid.
+         * The sections that put their lists in the order that fills the rows of the grid, such as
+         * the feed of the tablet layout, remove the list that holds only the item, and put the
+         * other lists in order again.
          *
          * @return If the section has the item.
          */
@@ -164,7 +212,13 @@ public final class LithoFilterPatch {
      */
     private static final int LITHO_LAYOUT_THREAD_POOL_SIZE = 1;
 
-    private static final byte[] EMPTY_BYTE_ARRAY = new byte[0];
+    static final byte[] EMPTY_BYTE_ARRAY = new byte[0];
+
+    /**
+     * List item without the spacing of the list. The lists look up the spacing of an item by the item,
+     * and find no spacing for this item.
+     */
+    private static final Object LIST_ITEM_WITHOUT_SPACING = new Object();
 
     /**
      * Observable lists that hold the items of the lists, such as the feed.
@@ -177,9 +231,14 @@ public final class LithoFilterPatch {
      */
     private static final List<WeakReference<ListSectionInterface>> listSections = new ArrayList<>();
 
-    private static final StringTrieSearch contextSearchTree = new StringTrieSearch();
-    private static final StringTrieSearch pathSearchTree = new StringTrieSearch();
-    private static final StringTrieSearch identifierSearchTree = new StringTrieSearch();
+    /**
+     * Path of the position of an item in its grid in the element of the item, such as a Short of the grid of Shorts
+     * of the search results (shorts_video_cell.e). The element lays the item out for the column of its position.
+     */
+    private static final int[] GRID_ITEM_POSITION_PATH = {1, 168777401, 5, 519005951, 17, 16};
+
+    static final StringTrieSearch pathSearchTree = new StringTrieSearch();
+    static final StringTrieSearch identifierSearchTree = new StringTrieSearch();
 
     static {
 
@@ -216,7 +275,7 @@ public final class LithoFilterPatch {
                                 LithoFilterParameters parameters = (LithoFilterParameters) callbackParameter;
                                 final boolean isFiltered = filter.isFiltered(parameters.contextInterface,
                                         parameters.identifier, parameters.accessibility(), parameters.path,
-                                        parameters.buffer, parameters.asciiStrings(),
+                                        parameters.buffer(), parameters.asciiStrings(),
                                         group, type, matchedStartIndex);
 
                                 if (isFiltered) {
@@ -239,23 +298,21 @@ public final class LithoFilterPatch {
 
     /**
      * Injection point.
+     *
+     * @param element The native message of the element, whose bytes are encoded only if a filter needs them.
      */
-    public static boolean isFiltered(ContextInterface contextInterface, @Nullable byte[] bytes,
+    public static boolean isFiltered(ContextInterface contextInterface, @Nullable Object element,
                                      @Nullable String accessibilityId, @Nullable String accessibilityText) {
         try {
             String identifier = contextInterface.patch_getIdentifier();
             StringBuilder pathBuilder = contextInterface.patch_getPathBuilder();
-            //noinspection SizeReplaceableByIsEmpty
-            if (identifier == null || identifier.isEmpty() || pathBuilder.length() == 0) {
+            if (Utils.isEmpty(identifier) || Utils.isEmpty(pathBuilder)) {
                 return false;
             }
 
-            // Use an empty buffer if there is none, so the litho id/path filters that do not use a buffer still work.
-            byte[] buffer = bytes == null ? EMPTY_BYTE_ARRAY : bytes;
-
             LithoFilterParameters parameter = new LithoFilterParameters(
                     contextInterface, identifier, pathBuilder,
-                    accessibilityId, accessibilityText, buffer);
+                    accessibilityId, accessibilityText, element);
             if (SharedYouTubeSettings.DEBUG_LITHO.get() != LithoLogging.DISABLED) {
                 Logger.printDebug(() -> "Searching " + parameter);
             }
@@ -263,11 +320,16 @@ public final class LithoFilterPatch {
             if (identifierSearchTree.matches(identifier, parameter)
                     || pathSearchTree.matches(pathBuilder, parameter)) {
                 // The root component of the element, such as 'identifier|CellType|',
-                // means that the whole element is hidden.
+                // means that the whole element is hidden. The root of some elements,
+                // such as the in-feed surveys, is a template without a component type: 'identifier|'.
                 final int identifierLength = identifier.length();
-                if (pathBuilder.length() > identifierLength + 1
+                final int pathLength = pathBuilder.length();
+                final int nextSeparatorIndex = pathBuilder.indexOf("|", identifierLength + 1);
+                if (pathLength > identifierLength
                         && pathBuilder.charAt(identifierLength) == '|'
-                        && pathBuilder.indexOf("|", identifierLength + 1) == pathBuilder.length() - 1
+                        && (nextSeparatorIndex < 0
+                            ? pathLength == identifierLength + 1
+                            : nextSeparatorIndex == pathLength - 1)
                         && Utils.startsWith(pathBuilder, identifier)) {
                     removeFilteredElementListItem(contextInterface);
                 }
@@ -341,62 +403,179 @@ public final class LithoFilterPatch {
                 if (decorator instanceof ListItemDecoratorInterface listItemDecorator) {
                     Object item = listItemDecorator.patch_getListItem();
                     if (item != null) {
-                        // The lists can only be changed on the main thread.
-                        Utils.runOnMainThread(() -> {
-                            // The sections group their items into the rows of some grids, such as
-                            // the related videos, and lay the rows out again. Other grids, such as
-                            // the feed, have a list for each item.
-                            List<ListSectionInterface> sections = new ArrayList<>();
-                            synchronized (listSections) {
-                                Iterator<WeakReference<ListSectionInterface>> iterator = listSections.iterator();
-                                while (iterator.hasNext()) {
-                                    ListSectionInterface section = iterator.next().get();
-                                    if (section == null) {
-                                        iterator.remove();
-                                        continue;
-                                    }
-                                    sections.add(section);
-                                }
-                            }
-
-                            // Removing the item notifies the list observers, so it is done outside the lock.
-                            for (ListSectionInterface section : sections) {
-                                if (section.patch_removeListItem(item)) {
-                                    Logger.printDebug(() -> "Removed list item of filtered element: " + item);
-                                    return;
-                                }
-                            }
-
-                            List<?> itemList = null;
-                            int itemIndex = -1;
-                            synchronized (observableLists) {
-                                Iterator<WeakReference<List<?>>> iterator = observableLists.iterator();
-                                while (iterator.hasNext()) {
-                                    List<?> list = iterator.next().get();
-                                    if (list == null) {
-                                        iterator.remove();
-                                        continue;
-                                    }
-
-                                    itemIndex = list.indexOf(item);
-                                    if (itemIndex >= 0) {
-                                        itemList = list;
-                                        break;
-                                    }
-                                }
-                            }
-
-                            // Removing the item notifies the list observers, so it is done outside the lock.
-                            if (itemList != null) {
-                                itemList.remove(itemIndex);
-                                Logger.printDebug(() -> "Removed list item of filtered element: " + item);
-                            }
-                        });
+                        setListItemFiltered(item);
+                        removeListItem(item);
+                    } else {
+                        Logger.printDebug(() -> "Filtered element is shown by an item that is not removed: "
+                                + contextInterface.patch_getIdentifier());
                     }
                 }
             }
         } catch (Exception ex) {
             Logger.printException(() -> "removeFilteredElementListItem failure", ex);
+        }
+    }
+
+    /**
+     * Injection point.
+     * Called when the item of an element in a list is created, with the bytes of the element after the element hooks.
+     * <p>
+     * The element hooks hide some elements by removing all their bytes, such as the YouTube Premium promotions.
+     * The item of the element stays in its list, and the grids of the tablet layout, such as the feed, show an empty
+     * cell in its place. The Litho filter does not see these elements, so the item is removed here.
+     */
+    public static void removeHiddenElementListItem(Object item, @Nullable byte[] element) {
+        try {
+            if (element != null && element.length == 0) {
+                setListItemFiltered(item);
+                removeListItem(item);
+            } else if (element != null) {
+                // The order of the elements shows what is at the place of an empty space in a list.
+                Logger.printDebug(() -> "List item: " + item
+                        + " element: " + RenderNextElementsPatch.findElementIdentifier(element));
+            }
+        } catch (Exception ex) {
+            Logger.printException(() -> "removeHiddenElementListItem failure", ex);
+        }
+    }
+
+    /**
+     * Marks the item of a filtered element, which has no spacing in its list if it is not removed from the list.
+     */
+    private static void setListItemFiltered(Object item) {
+        if (item instanceof FilteredListItemInterface listItem) {
+            listItem.patch_setFiltered(true);
+        }
+    }
+
+    /**
+     * Injection point.
+     * Called when a list, such as the feed, looks up the spacing of an item.
+     * <p>
+     * The item of a filtered element is not always found in its list when it is removed, and then stays in the list
+     * with an empty element. The lists that add a spacing to every item, such as the feed, show a gap twice as tall
+     * as the spacing between two items in its place. So the item has no spacing.
+     *
+     * @return The item, or an item without spacing if the whole element of the item is filtered.
+     */
+    public static Object getListItemSpacingItem(@Nullable Object item) {
+        if (item instanceof FilteredListItemInterface listItem && listItem.patch_isFiltered()) {
+            return LIST_ITEM_WITHOUT_SPACING;
+        }
+        return item;
+    }
+
+    /**
+     * Removes the item from its list, on the main thread after the code that is running now,
+     * such as the code that adds the item to its list.
+     */
+    private static void removeListItem(Object item) {
+        // The lists can only be changed on the main thread.
+        Utils.runOnMainThread(() -> {
+            // The sections group their items into the rows of some grids, such as
+            // the related videos, and lay the rows out again. Other grids, such as
+            // the feed, have a list for each item, which some sections put in the
+            // order that fills the rows.
+            List<ListSectionInterface> sections = new ArrayList<>();
+            synchronized (listSections) {
+                Iterator<WeakReference<ListSectionInterface>> iterator = listSections.iterator();
+                while (iterator.hasNext()) {
+                    ListSectionInterface section = iterator.next().get();
+                    if (section == null) {
+                        iterator.remove();
+                        continue;
+                    }
+                    sections.add(section);
+                }
+            }
+
+            // Removing the item notifies the list observers, so it is done outside the lock.
+            for (ListSectionInterface section : sections) {
+                if (section.patch_removeListItem(item)) {
+                    Logger.printDebug(() -> "Removed list item of hidden element: " + item);
+                    return;
+                }
+            }
+
+            List<?> itemList = null;
+            int itemIndex = -1;
+            synchronized (observableLists) {
+                Iterator<WeakReference<List<?>>> iterator = observableLists.iterator();
+                while (iterator.hasNext()) {
+                    List<?> list = iterator.next().get();
+                    if (list == null) {
+                        iterator.remove();
+                        continue;
+                    }
+
+                    itemIndex = list.indexOf(item);
+                    if (itemIndex >= 0) {
+                        itemList = list;
+                        break;
+                    }
+                }
+            }
+
+            // Removing the item notifies the list observers, so it is done outside the lock.
+            if (itemList != null) {
+                itemList.remove(itemIndex);
+                Logger.printDebug(() -> "Removed list item of hidden element: " + item);
+            } else {
+                Logger.printDebug(() -> "List item of hidden element not found: " + item);
+            }
+        });
+    }
+
+    /**
+     * Injection point.
+     * Called on the main thread when items are removed from the list of a filtered view, such as the related videos
+     * of the watch page in landscape, before the view notifies its observers.
+     * <p>
+     * The view keeps the positions of its items in the list, and moves back the positions of its items after the
+     * removed items only after the notification. The watch page reads the view during the notification,
+     * so the positions are moved back here.
+     *
+     * @param positions The positions of the items of the view in the list, without the removed items.
+     * @param start     The index in the view of the first item after the removed items.
+     * @param count     The number of items removed from the list.
+     */
+    public static void moveFilteredViewPositionsBack(ArrayList<Integer> positions, int start, int count) {
+        try {
+            for (int i = start, size = positions.size(); i < size; i++) {
+                positions.set(i, positions.get(i) - count);
+            }
+        } catch (Exception ex) {
+            Logger.printException(() -> "moveFilteredViewPositionsBack failure", ex);
+        }
+    }
+
+    /**
+     * Injection point.
+     * Called for each item after an item that is removed from a grid, on the main thread.
+     * <p>
+     * The item moves back by one position, and can move to another column. The position is changed
+     * in the bytes of its element, which the item is laid out with again when the grid lays out its rows again.
+     * Otherwise, the item keeps the spacing of its old column, such as a Short of the left column
+     * with the spacing of the right column.
+     */
+    public static void moveGridItemBack(@Nullable byte[] element) {
+        if (element == null) {
+            return;
+        }
+        try {
+            final int index = ProtoPath.findVarint(element, GRID_ITEM_POSITION_PATH);
+            if (index < 0) {
+                return;
+            }
+            // Positions start at 0. A position of one byte stays one byte, so it's changed in place.
+            // The first byte of a longer position is negative.
+            final byte position = element[index];
+            if (position > 0) {
+                element[index] = (byte) (position - 1);
+                Logger.printDebug(() -> "Moved grid item back to position: " + (position - 1));
+            }
+        } catch (Exception ex) {
+            Logger.printException(() -> "moveGridItemBack failure", ex);
         }
     }
 

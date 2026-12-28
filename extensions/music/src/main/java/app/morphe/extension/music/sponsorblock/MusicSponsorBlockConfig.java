@@ -1,22 +1,22 @@
 /*
  * Copyright 2026 Morphe.
- * https://github.com/MorpheApp/morphe-patches
+ * https://github.com/MorpheApp/morphe-patches/pull/1842
  *
  * See the included NOTICE file for GPLv3 Section 7 terms that apply to Morphe contributions.
  */
 
 package app.morphe.extension.music.sponsorblock;
 
+import android.app.Activity;
 import android.graphics.Canvas;
 import android.graphics.Rect;
+import android.view.View;
 
-import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import app.morphe.extension.music.patches.album.PlayAlbumSongsPatch;
-import app.morphe.extension.music.patches.album.PlaylistRequest;
 import app.morphe.extension.music.settings.Settings;
 import app.morphe.extension.music.shared.VideoInformation;
+import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
 import app.morphe.extension.shared.settings.BooleanSetting;
 import app.morphe.extension.shared.settings.FloatSetting;
@@ -32,6 +32,7 @@ import app.morphe.extension.shared.sponsorblock.SponsorBlockApi.PlayerStateAdapt
 import app.morphe.extension.shared.sponsorblock.SponsorBlockApi.SettingsAdapter;
 import app.morphe.extension.shared.sponsorblock.SponsorBlockApi.UiBridge;
 import app.morphe.extension.shared.sponsorblock.SponsorBlockApi.VideoInformationAdapter;
+import app.morphe.extension.shared.sponsorblock.SponsorBlockOfflineStorage;
 import app.morphe.extension.shared.sponsorblock.objects.CategoryBehaviour;
 import app.morphe.extension.shared.sponsorblock.objects.SegmentCategory;
 
@@ -46,17 +47,12 @@ public final class MusicSponsorBlockConfig implements Configuration {
 
     private static volatile boolean installed;
 
-    /** Video the player last reported, before any album song substitution. */
-    @Nullable
-    private static volatile String currentVideoId;
-
     /** Idempotent. Configures {@link SponsorBlockApi} on first call. */
     public static void install() {
         if (installed) return;
         synchronized (MusicSponsorBlockConfig.class) {
             if (installed) return;
             SponsorBlockApi.configure(INSTANCE);
-            PlayAlbumSongsPatch.addSubstitutionListener(MusicSponsorBlockConfig::videoIdResolved);
             installed = true;
         }
     }
@@ -77,48 +73,69 @@ public final class MusicSponsorBlockConfig implements Configuration {
     /** Injection point. */
     @SuppressWarnings("unused")
     public static void setCurrentVideoId(@Nullable String videoId) {
-        currentVideoId = videoId;
-        // The album patch can serve the streams of a song under the id of its music video,
-        // and the segments of the music video do not match that audio.
-        PlaylistRequest.Song song = PlayAlbumSongsPatch.getSong(videoId);
-        SegmentPlaybackController.setCurrentVideoId(song == null ? videoId : song.videoId());
+        SegmentPlaybackController.setCurrentVideoId(videoId);
+    }
+
+    /** Injection point. */
+    @SuppressWarnings("unused")
+    public static void setSeekbarRectangle(@Nullable Rect rect) {
+        SegmentPlaybackController.setSeekbarRectangle(rect);
+    }
+
+    /** Injection point. Draws in the stored rect (no posY argument). */
+    @SuppressWarnings("unused")
+    public static void drawSegmentTimeBars(Canvas canvas) {
+        SegmentPlaybackController.drawSegmentTimeBars(canvas);
     }
 
     /**
-     * The song of an album is often only known after the video id is set, so the segments of the
-     * music video are replaced once it is.
+     * Injection point.
+     * <p>
+     * Called when a song or video is saved with the offline video endpoint.
      */
-    private static void videoIdResolved(@NonNull String videoId, @NonNull String resolvedVideoId) {
-        if (!videoId.equals(currentVideoId)) return;
-        Utils.runOnMainThread(() -> SegmentPlaybackController.setCurrentVideoId(resolvedVideoId));
-    }
-
-    /** Injection point. Inset by the rounded-end radius so segment markers align with the
-     * visible track instead of the full measured bar. */
     @SuppressWarnings("unused")
-    public static void setSeekbarRectangle(@Nullable Rect rect) {
-        if (rect == null) {
-            SegmentPlaybackController.setSeekbarRectangle(null);
-            return;
+    public static void offlineVideoAdded(String videoId) {
+        try {
+            if (videoId.isEmpty()) return;
+
+            SponsorBlockOfflineStorage.fetchAndSaveSegments(videoId);
+        } catch (Exception ex) {
+            Logger.printException(() -> "offlineVideoAdded failure", ex);
         }
-        final int inset = rect.height() / 2;
-        Rect insetRect = new Rect(rect.left + inset, rect.top, rect.right - inset, rect.bottom);
-        SegmentPlaybackController.setSeekbarRectangle(insetRect);
     }
 
-    /** Injection point. Draws centered on the stored rect (no posY argument). */
+    /**
+     * Injection point.
+     * <p>
+     * Called when the app removes a saved song or video, after any prompt is confirmed.
+     */
     @SuppressWarnings("unused")
-    public static void drawSegmentTimeBars(@NonNull Canvas canvas) {
-        SegmentPlaybackController.drawSegmentTimeBars(canvas);
+    public static void offlineVideoRemoved(String videoId) {
+        try {
+            SponsorBlockOfflineStorage.deleteSegments(videoId);
+        } catch (Exception ex) {
+            Logger.printException(() -> "offlineVideoRemoved failure", ex);
+        }
     }
 
     private MusicSponsorBlockConfig() {}
 
-    @Override public boolean undoToastEnabled()            { return false; }
     @Override public boolean includesHighlight()           { return false; }
     @Override public boolean supportsSegmentCreation()     { return false; }
     @Override public boolean compactSkipButtonEnabled()    { return false; }
     @Override public boolean viewTrackingEnabled()         { return false; }
+
+    /**
+     * The undo toast is a view of the activity, so it can only be tapped while the app is visible.
+     * Otherwise, such as with background playback, a regular toast is shown.
+     */
+    @Override
+    public boolean undoToastEnabled() {
+        Activity activity = Utils.getActivity();
+        return activity != null
+                && !activity.isInPictureInPictureMode()
+                && activity.getWindow().getDecorView().getWindowVisibility() == View.VISIBLE;
+    }
 
     /**
      * Music exposes no skip-button overlay, so manual / seekbar-only behaviors would be no-ops.
@@ -130,15 +147,15 @@ public final class MusicSponsorBlockConfig implements Configuration {
     };
 
     @Override
-    public @NonNull CategoryBehaviour[] availableBehaviors(@NonNull SegmentCategory category) {
+    public CategoryBehaviour[] availableBehaviors(SegmentCategory category) {
         return MUSIC_BEHAVIORS;
     }
 
-    @Override public @NonNull VideoInformationAdapter video()        { return MUSIC_VIDEO; }
-    @Override public @NonNull SettingsAdapter settings()             { return MUSIC_SETTINGS; }
-    @Override public @NonNull CategorySettingsProvider categorySettings() { return MUSIC_CATEGORY_SETTINGS; }
-    @Override public @NonNull PlayerStateAdapter playerState()       { return PlayerStateAdapter.DEFAULT; }
-    @Override public @NonNull UiBridge ui()                          { return UiBridge.NO_OP; }
+    @Override public VideoInformationAdapter video()        { return MUSIC_VIDEO; }
+    @Override public SettingsAdapter settings()             { return MUSIC_SETTINGS; }
+    @Override public CategorySettingsProvider categorySettings() { return MUSIC_CATEGORY_SETTINGS; }
+    @Override public PlayerStateAdapter playerState()       { return PlayerStateAdapter.DEFAULT; }
+    @Override public UiBridge ui()                          { return UiBridge.NO_OP; }
     @Override public @Nullable ChannelWhitelistAdapter channelWhitelist() { return null; }
 
     private static final VideoInformationAdapter MUSIC_VIDEO = new VideoInformationAdapter() {
@@ -149,28 +166,29 @@ public final class MusicSponsorBlockConfig implements Configuration {
     };
 
     private static final SettingsAdapter MUSIC_SETTINGS = new SettingsAdapter() {
-        @Override public @NonNull BooleanSetting sbEnabled()                    { return Settings.SB_ENABLED; }
-        @Override public @NonNull BooleanSetting toastOnSkip()                  { return Settings.SB_TOAST_ON_SKIP; }
-        @Override public @NonNull BooleanSetting toastOnConnectionError()       { return Settings.SB_TOAST_ON_CONNECTION_ERROR; }
-        @Override public @NonNull StringSetting  apiUrl()                       { return Settings.SB_API_URL; }
+        @Override public BooleanSetting sbEnabled()                    { return Settings.SB_ENABLED; }
+        @Override public BooleanSetting toastOnSkip()                  { return Settings.SB_TOAST_ON_SKIP; }
+        @Override public BooleanSetting toastOnConnectionError()       { return Settings.SB_TOAST_ON_CONNECTION_ERROR; }
+        @Override public StringSetting  apiUrl()                       { return Settings.SB_API_URL; }
         @Override public @Nullable BooleanSetting videoLengthWithoutSegments()  { return null; }
-        @Override public @Nullable BooleanSetting offlineSegments()             { return null; }
+        @Override public BooleanSetting offlineSegments()              { return Settings.SB_OFFLINE_SEGMENTS; }
         @Override public @Nullable BooleanSetting toastOnWhitelistedChannel()   { return null; }
         @Override public @Nullable BooleanSetting autoHideSkipButton()          { return null; }
         @Override public @Nullable BooleanSetting userIsVip()                   { return null; }
-        @Override public @Nullable StringSetting  privateUserId()               { return Settings.SB_PRIVATE_USER_ID; }
+        @Override public StringSetting privateUserId()               { return Settings.SB_PRIVATE_USER_ID; }
         @Override public @Nullable FloatSetting   segmentMinDurationSeconds()   { return null; }
         @Override public @Nullable LongSetting    lastVipCheck()                { return null; }
         @Override public @Nullable BooleanSetting trackSkipCount()              { return null; }
         @Override public @Nullable LongSetting    localTimeSavedMilliseconds()  { return null; }
         @Override public @Nullable IntegerSetting localTimeSavedNumberSegments(){ return null; }
         @Override public long autoHideSkipButtonDurationMs() { return 4000; }
-        @Override public long toastOnSkipDurationMs()        { return 4000; }
+        @Override public long toastOnSkipDurationMs()        { return Settings.SB_TOAST_ON_SKIP_DURATION.get().adjustedDuration; }
+        @Override public boolean fetchChapters()             { return false; }
     };
 
     private static final CategorySettingsProvider MUSIC_CATEGORY_SETTINGS = new CategorySettingsProvider() {
         @Override
-        public @NonNull StringSetting behaviorFor(@NonNull SegmentCategory category) {
+        public StringSetting behaviorFor(SegmentCategory category) {
             return switch (category) {
                 case SPONSOR        -> Settings.SB_CATEGORY_SPONSOR;
                 case SELF_PROMO     -> Settings.SB_CATEGORY_SELF_PROMO;
@@ -188,7 +206,7 @@ public final class MusicSponsorBlockConfig implements Configuration {
         }
 
         @Override
-        public @NonNull StringSetting colorFor(@NonNull SegmentCategory category) {
+        public StringSetting colorFor(SegmentCategory category) {
             return switch (category) {
                 case SPONSOR        -> Settings.SB_CATEGORY_SPONSOR_COLOR;
                 case SELF_PROMO     -> Settings.SB_CATEGORY_SELF_PROMO_COLOR;

@@ -11,10 +11,12 @@
 package app.morphe.patches.youtube.misc.navigation
 
 import app.morphe.patcher.Fingerprint
+import app.morphe.patcher.InstructionLocation.MatchAfterImmediately
 import app.morphe.patcher.InstructionLocation.MatchAfterWithin
 import app.morphe.patcher.InstructionLocation.MatchBeforeAnywhere
 import app.morphe.patcher.checkCast
 import app.morphe.patcher.fieldAccess
+import app.morphe.patcher.literal
 import app.morphe.patcher.methodCall
 import app.morphe.patcher.opcode
 import app.morphe.patcher.resource.ResourceType
@@ -25,7 +27,7 @@ import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 
 internal object ToolbarLayoutFingerprint : Fingerprint(
-    accessFlags = listOf(AccessFlags.PROTECTED, AccessFlags.CONSTRUCTOR),
+    name = "<init>",
     filters = listOf(
         resourceLiteral(ResourceType.ID, "toolbar_container"),
         checkCast("Lcom/google/android/apps/youtube/app/ui/actionbar/MainCollapsingToolbarLayout;")
@@ -133,6 +135,64 @@ internal object PivotBarDispatchTouchEventFingerprint : Fingerprint(
     parameters = listOf("Landroid/view/MotionEvent;")
 )
 
+/**
+ * Taps the navigation button under a touch, found from the raw coordinates of the touch.
+ */
+internal object PivotBarGestureSingleTapUpFingerprint : Fingerprint(
+    name = "onSingleTapUp",
+    returnType = "Z",
+    parameters = listOf("Landroid/view/MotionEvent;"),
+    filters = listOf(
+        fieldAccess(type = "Lcom/google/android/libraries/youtube/rendering/ui/pivotbar/PivotBar;"),
+        methodCall(smali = "Landroid/view/MotionEvent;->getRawX()F"),
+        methodCall(smali = "Landroid/view/MotionEvent;->getRawY()F"),
+        methodCall(smali = "Landroid/view/View;->performClick()Z")
+    )
+)
+
+/**
+ * Presses the navigation button under a touch, found from the raw coordinates of the touch.
+ */
+internal object PivotBarGestureShowPressFingerprint : Fingerprint(
+    name = "onShowPress",
+    returnType = "V",
+    parameters = listOf("Landroid/view/MotionEvent;"),
+    filters = listOf(
+        methodCall(smali = "Landroid/view/MotionEvent;->getRawX()F"),
+        methodCall(smali = "Landroid/view/MotionEvent;->getRawY()F"),
+        fieldAccess(type = "Lcom/google/android/libraries/youtube/rendering/ui/pivotbar/PivotBar;"),
+        methodCall(smali = "Landroid/view/View;->setPressed(Z)V")
+    )
+)
+
+/**
+ * Long presses the navigation button under a touch, found from the raw coordinates of the touch.
+ */
+internal object PivotBarLongPressButtonFingerprint : Fingerprint(
+    definingClass = "Lcom/google/android/libraries/youtube/rendering/ui/pivotbar/PivotBar;",
+    returnType = "V",
+    parameters = listOf("Landroid/view/MotionEvent;"),
+    filters = listOf(
+        methodCall(smali = "Landroid/view/MotionEvent;->getRawX()F"),
+        methodCall(smali = "Landroid/view/MotionEvent;->getRawY()F"),
+        methodCall(smali = "Landroid/view/View;->performLongClick()Z")
+    )
+)
+
+/**
+ * Passes a scroll on the navigation bar to the view above it, at the raw coordinates of the touch.
+ */
+internal object PivotBarDispatchScrollFingerprint : Fingerprint(
+    definingClass = "Lcom/google/android/libraries/youtube/rendering/ui/pivotbar/PivotBar;",
+    returnType = "V",
+    parameters = listOf("Landroid/view/MotionEvent;"),
+    filters = listOf(
+        methodCall(smali = "Landroid/view/MotionEvent;->getRawY()F"),
+        methodCall(smali = "Landroid/view/MotionEvent;->getRawX()F"),
+        methodCall(smali = "Landroid/view/View;->dispatchTouchEvent(Landroid/view/MotionEvent;)Z")
+    )
+)
+
 internal object PivotBarConstructorFingerprint : Fingerprint(
     accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.CONSTRUCTOR),
     filters = listOf(
@@ -153,6 +213,8 @@ internal object ImageEnumConstructorFingerprint : Fingerprint(
 )
 
 internal object SetEnumMapFingerprint : Fingerprint(
+    // 20.26 also has the icon in a map that a constructor fills.
+    name = "<clinit>",
     filters = listOf(
         resourceLiteral(ResourceType.DRAWABLE, "yt_fill_bell_black_24"),
         methodCall(smali = "Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;", location = MatchAfterWithin(10)),
@@ -208,5 +270,89 @@ internal object SearchResultsFragmentOnCreateViewFingerprint : Fingerprint(
     ),
     filters = listOf(
         string("search_cache_key")
+    )
+)
+
+/**
+ * The search page, where the query is typed and the suggestions are shown.
+ */
+internal object SearchFragmentOnCreateViewFingerprint : Fingerprint(
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
+    returnType = "Landroid/view/View;",
+    parameters = listOf(
+        "Landroid/view/LayoutInflater;",
+        "Landroid/view/ViewGroup;",
+        "Landroid/os/Bundle;"
+    ),
+    filters = listOf(
+        string("search-lens-button")
+    )
+)
+
+/**
+ * The page of the downloads, which is not a browse page.
+ */
+internal object DownloadsFragmentOnCreateViewFingerprint : Fingerprint(
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
+    returnType = "Landroid/view/View;",
+    parameters = listOf(
+        "Landroid/view/LayoutInflater;",
+        "Landroid/view/ViewGroup;",
+        "Landroid/os/Bundle;"
+    ),
+    filters = listOf(
+        resourceLiteral(ResourceType.LAYOUT, "downloads_page_fragment_with_constraint_layout")
+    )
+)
+
+/**
+ * Controller of the tabs of a page with tabs, such as the tabs at the top of Home or the tabs of a channel.
+ */
+internal object TabListControllerFingerprint : Fingerprint(
+    filters = listOf(
+        string("Tab's description cannot be generated due to a formatting error.")
+    )
+)
+
+/**
+ * A tab is selected. Parameters: index of the tab, and two flags of the selection.
+ */
+internal object TabListControllerTabSelectedFingerprint : Fingerprint(
+    classFingerprint = TabListControllerFingerprint,
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
+    returnType = "V",
+    parameters = listOf("I", "Z", "Z"),
+    filters = listOf(
+        // Tab identifier of the TabRenderer of the selected tab.
+        // Some versions read the TabRenderer from a typed field, and others cast it first.
+        fieldAccess(
+            opcode = Opcode.IGET_OBJECT,
+            type = "Ljava/lang/String;"
+        ),
+        methodCall(
+            opcode = Opcode.INVOKE_VIRTUAL,
+            returnType = "V",
+            parameters = listOf("Ljava/lang/String;"),
+            location = MatchAfterImmediately()
+        )
+    )
+)
+
+/**
+ * Tabs of the browse response (singleColumnBrowseResultsRenderer).
+ * The tab protos are converted to tab items, that are cached in a field of the class.
+ */
+internal object BrowseResponseTabsFingerprint : Fingerprint(
+    interfaces = listOf("Landroid/os/Parcelable;"),
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL, AccessFlags.DECLARED_SYNCHRONIZED),
+    returnType = "L",
+    parameters = listOf(),
+    filters = listOf(
+        literal(58173949L),
+        methodCall(name = "stream"),
+        fieldAccess(
+            opcode = Opcode.IPUT_OBJECT,
+            definingClass = "this"
+        )
     )
 )

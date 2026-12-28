@@ -14,11 +14,11 @@ import app.morphe.patches.youtube.misc.extension.sharedExtensionPatch
 import app.morphe.patches.youtube.misc.settings.PreferenceScreen
 import app.morphe.patches.youtube.misc.settings.settingsPatch
 import app.morphe.patches.youtube.shared.Constants.COMPATIBILITY_YOUTUBE
+import app.morphe.patches.youtube.shared.overrideRelatedVideoOverlay
 
 private const val EXTENSION_CLASS =
     "Lapp/morphe/extension/youtube/patches/DisableLayoutUpdatesPatch;"
 
-@Suppress("unused")
 val disableLayoutUpdatesPatch = patch(
     name = "Disable layout updates",
     description = "Adds an option to disable server side layout updates and use an older UI.",
@@ -31,7 +31,7 @@ val disableLayoutUpdatesPatch = patch(
     compatibleWith(COMPATIBILITY_YOUTUBE)
 
     execute {
-        PreferenceScreen.GENERAL.addPreferences(
+        PreferenceScreen.MISC.addPreferences(
             SwitchPreference("morphe_disable_layout_updates", summary = true)
         )
 
@@ -48,5 +48,11 @@ val disableLayoutUpdatesPatch = patch(
                 )
             }
         }
+
+        // Without the cold config data, the server sends the related videos of fullscreen for an older layout,
+        // and the modern related video overlay is then shown half open over the seekbar (#5871).
+        // If the layout updates are not disabled the flags are not changed, as the overlay
+        // of the older layout does not show the modern related videos correctly (#6797).
+        overrideRelatedVideoOverlay("$EXTENSION_CLASS->fixRelatedVideoOverlay(Z)Z")
     }
 }

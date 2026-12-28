@@ -12,23 +12,14 @@ import androidx.annotation.Nullable;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.io.IOException;
-import java.net.HttpURLConnection;
-import java.net.SocketTimeoutException;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
-import app.morphe.extension.shared.requests.Requester;
 
 public class SavePlaylistRequest {
-    private static final int MAX_MILLISECONDS_TO_WAIT_FOR_FETCH = 20 * 1000;
-
     private final Future<Boolean> future;
 
     private SavePlaylistRequest(String playlistId, String libraryId, Map<String, String> requestHeader) {
@@ -37,20 +28,7 @@ public class SavePlaylistRequest {
 
     @Nullable
     public Boolean getResult() {
-        try {
-            Logger.printExceptionIfDebug(() -> !future.isDone() && Utils.isCurrentlyOnMainThread()
-                    ? "Debug: Blocking main thread"
-                    : null);
-            return future.get(MAX_MILLISECONDS_TO_WAIT_FOR_FETCH, TimeUnit.MILLISECONDS);
-        } catch (TimeoutException ex) {
-            Logger.printInfo(() -> "getResult timed out", ex);
-        } catch (InterruptedException ex) {
-            Logger.printException(() -> "getResult interrupted", ex);
-            Thread.currentThread().interrupt();
-        } catch (ExecutionException ex) {
-            Logger.printException(() -> "getResult failure", ex);
-        }
-        return null;
+        return PlaylistRoutes.getResult(future, "getResult");
     }
 
     public static SavePlaylistRequest fetchRequestIfNeeded(
@@ -58,44 +36,7 @@ public class SavePlaylistRequest {
             String libraryId,
             Map<String, String> requestHeader
     ) {
-        Objects.requireNonNull(playlistId);
-        return new SavePlaylistRequest(playlistId, libraryId, requestHeader);
-    }
-
-    private static void handleConnectionError(String toastMessage, @Nullable Exception ex) {
-        Logger.printInfo(() -> toastMessage, ex);
-    }
-
-    @Nullable
-    private static JSONObject sendRequest(
-            String playlistId,
-            String libraryId,
-            Map<String, String> requestHeader
-    ) {
-        Objects.requireNonNull(playlistId);
-        Objects.requireNonNull(libraryId);
-        long startTime = System.currentTimeMillis();
-        Logger.printDebug(() -> "Fetching save playlist request, playlistId: " + playlistId + ", libraryId: " + libraryId);
-        try {
-            byte[] requestBody = PlaylistRoutes.savePlaylistBody(libraryId, playlistId);
-            HttpURLConnection connection = PlaylistRoutes.getConnection(PlaylistRoutes.EDIT_PLAYLIST, requestHeader);
-            connection.setFixedLengthStreamingMode(requestBody.length);
-            connection.getOutputStream().write(requestBody);
-            int responseCode = connection.getResponseCode();
-            if (responseCode == Requester.HTTP_STATUS_CODE_SUCCESS) {
-                return Requester.parseJSONObject(connection);
-            }
-            handleConnectionError("Save playlist failed with code: " + responseCode, null);
-        } catch (SocketTimeoutException ex) {
-            handleConnectionError("Connection timeout", ex);
-        } catch (IOException ex) {
-            handleConnectionError("Network error", ex);
-        } catch (Exception ex) {
-            Logger.printException(() -> "sendRequest failed", ex);
-        } finally {
-            Logger.printDebug(() -> "playlistId: " + playlistId + " libraryId: " + libraryId + " took: " + (System.currentTimeMillis() - startTime) + "ms");
-        }
-        return null;
+        return new SavePlaylistRequest(Objects.requireNonNull(playlistId), libraryId, requestHeader);
     }
 
     @Nullable
@@ -114,7 +55,10 @@ public class SavePlaylistRequest {
             String libraryId,
             Map<String, String> requestHeader
     ) {
-        JSONObject json = sendRequest(playlistId, libraryId, requestHeader);
+        Objects.requireNonNull(libraryId);
+        JSONObject json = PlaylistRoutes.send(PlaylistRoutes.EDIT_PLAYLIST,
+                PlaylistRoutes.savePlaylistBody(libraryId, playlistId),
+                requestHeader, "Save playlist, playlistId: " + playlistId + ", libraryId: " + libraryId);
         if (json != null) {
             return parseResponse(json);
         }

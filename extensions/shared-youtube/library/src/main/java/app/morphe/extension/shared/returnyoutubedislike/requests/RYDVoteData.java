@@ -12,12 +12,11 @@ import app.morphe.extension.shared.Logger;
 
 /**
  * ReturnYouTubeDislike API estimated like/dislike/view counts.
- *
+ * <p>
  * ReturnYouTubeDislike does not guarantee when the counts are updated.
  * So these values may lag behind what YouTube shows.
  */
 public final class RYDVoteData {
-    @NonNull
     public final String videoId;
 
     /**
@@ -31,7 +30,7 @@ public final class RYDVoteData {
      * Like count can be hidden by video creator, but RYD still tracks the number
      * of like/dislikes it received through its browser extension and API.
      * The raw like/dislikes can be used to calculate a percentage.
-     *
+     * <p>
      * Raw values can be null, especially for older videos with little to no views.
      */
     @Nullable
@@ -54,7 +53,7 @@ public final class RYDVoteData {
     /**
      * @throws JSONException if JSON parse error occurs, or if the values make no sense (ie: negative values)
      */
-    public RYDVoteData(@NonNull JSONObject json) throws JSONException {
+    public RYDVoteData(JSONObject json) throws JSONException {
         videoId = json.getString("id");
         viewCount = json.getLong("viewCount");
 
@@ -75,7 +74,7 @@ public final class RYDVoteData {
 
     /**
      * Public like count of the video, as reported by YT when RYD last updated its data.
-     *
+     * <p>
      * If the likes were hidden by the video creator, then this returns an
      * estimated likes using the same extrapolation as the dislikes.
      */
@@ -92,7 +91,7 @@ public final class RYDVoteData {
 
     /**
      * Estimated percentage of likes for all votes.  Value has range of [0, 1]
-     *
+     * <p>
      * A video with 400 positive votes, and 100 negative votes, has a likePercentage of 0.8
      */
     public float getLikePercentage() {
@@ -101,7 +100,7 @@ public final class RYDVoteData {
 
     /**
      * Estimated percentage of dislikes for all votes. Value has range of [0, 1]
-     *
+     * <p>
      * A video with 400 positive votes, and 100 negative votes, has a dislikePercentage of 0.2
      */
     public float getDislikePercentage() {
@@ -112,20 +111,19 @@ public final class RYDVoteData {
         final int likesToAdd, dislikesToAdd;
 
         switch (vote) {
-            case LIKE:
+            case LIKE -> {
                 likesToAdd = 1;
                 dislikesToAdd = 0;
-                break;
-            case DISLIKE:
+            }
+            case DISLIKE -> {
                 likesToAdd = 0;
                 dislikesToAdd = 1;
-                break;
-            case LIKE_REMOVE:
+            }
+            case LIKE_REMOVE -> {
                 likesToAdd = 0;
                 dislikesToAdd = 0;
-                break;
-            default:
-                throw new IllegalStateException();
+            }
+            default -> throw new IllegalStateException();
         }
 
         // If a video has no public likes but RYD has raw like data,
@@ -159,6 +157,39 @@ public final class RYDVoteData {
             likePercentage = likeCount / totalCount;
             dislikePercentage = dislikeCount / totalCount;
         }
+    }
+
+    /**
+     * @return The like count with the vote of the user, without changing the counts.
+     */
+    public long getLikeCount(Vote vote) {
+        final int likesToAdd = vote == Vote.LIKE ? 1 : 0;
+
+        // If a video has no public likes but RYD has raw like data,
+        // then use the raw data instead.
+        final boolean videoHasNoPublicLikes = fetchedLikeCount == 0;
+        final boolean hasRawData = fetchedRawLikeCount != null && fetchedRawDislikeCount != null;
+
+        if (videoHasNoPublicLikes && hasRawData && fetchedRawDislikeCount > 0) {
+            // YT creator has hidden the likes count, and this is an older video that
+            // RYD does not provide estimated like counts.
+            //
+            // But we can calculate the public likes the same way RYD does for newer videos with hidden likes,
+            // by using the same raw to estimated scale factor applied to dislikes.
+            // This calculation exactly matches the public likes RYD provides for newer hidden videos.
+            final float estimatedRawScaleFactor = (float) fetchedDislikeCount / fetchedRawDislikeCount;
+            Logger.printDebug(() -> "Using locally calculated estimated likes since RYD did not return an estimate");
+            return (long) (estimatedRawScaleFactor * fetchedRawLikeCount) + likesToAdd;
+        }
+        return fetchedLikeCount + likesToAdd;
+    }
+
+    /**
+     * @return The dislike count with the vote of the user, without changing the counts.
+     */
+    public long getDislikeCount(Vote vote) {
+        // RYD now always returns an estimated dislike count, even if the likes are hidden.
+        return fetchedDislikeCount + (vote == Vote.DISLIKE ? 1 : 0);
     }
 
     @NonNull

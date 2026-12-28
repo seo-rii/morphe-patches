@@ -20,9 +20,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.IOException;
-import java.io.OutputStream;
 import java.net.HttpURLConnection;
-import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -35,6 +33,8 @@ import java.util.Set;
 
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.requests.Requester;
+import app.morphe.extension.shared.requests.UrlEncoding;
+import app.morphe.extension.shared.utils.JsonUtils;
 import app.morphe.extension.youtube.settings.Settings;
 
 /**
@@ -395,7 +395,12 @@ final class YouTubeChatSource implements Runnable {
                 return false;
             }
             try {
-                TimedComments.Page page = fetchCommentsPage(state, continuation);
+                JSONObject response = postInnertube(
+                        state,
+                        "next",
+                        new JSONObject().put("continuation", continuation)
+                );
+                TimedComments.Page page = TimedComments.parsePage(response, state.videoLengthMs);
                 consecutiveFailures = 0;
                 pages++;
                 pagesWithoutTimedComments = page.comments.isEmpty() ? pagesWithoutTimedComments + 1 : 0;
@@ -430,9 +435,9 @@ final class YouTubeChatSource implements Runnable {
         List<NiconicoComment> takeNearby(long videoTimeMs) {
             List<NiconicoComment> nearby = new ArrayList<>();
             for (NiconicoComment comment : comments) {
-                if (comment.videoOffsetMs >= videoTimeMs - REPLAY_START_MARGIN_MS
-                        && comment.videoOffsetMs <= videoTimeMs + REPLAY_LOOKAHEAD_MS
-                        && passedOnIds.add(comment.id)) {
+                if (comment.videoOffsetMs() >= videoTimeMs - REPLAY_START_MARGIN_MS
+                        && comment.videoOffsetMs() <= videoTimeMs + REPLAY_LOOKAHEAD_MS
+                        && passedOnIds.add(comment.id())) {
                     nearby.add(comment);
                 }
             }
@@ -447,19 +452,9 @@ final class YouTubeChatSource implements Runnable {
         }
     }
 
-    private TimedComments.Page fetchCommentsPage(PageState state, String continuation)
-            throws IOException, JSONException {
-        JSONObject response = postInnertube(
-                state,
-                "next",
-                new JSONObject().put("continuation", continuation)
-        );
-        return TimedComments.parsePage(response, state.videoLengthMs);
-    }
-
     private PageState fetchPageState() throws IOException, JSONException {
         String watchUrl = YOUTUBE_ORIGIN + "/watch?v="
-                + URLEncoder.encode(videoId, StandardCharsets.UTF_8.name())
+                + UrlEncoding.encode(videoId)
                 + "&hl=en&bpctr=9999999999&has_verified=1";
         String html = request(watchUrl, null, null, null);
 
@@ -467,7 +462,7 @@ final class YouTubeChatSource implements Runnable {
         JSONObject context = config.optJSONObject("INNERTUBE_CONTEXT");
         String apiKey = config.optString("INNERTUBE_API_KEY", "");
 
-        JSONObject client = context == null ? null : context.optJSONObject("client");
+        JSONObject client = JsonUtils.findObject(context, "client");
         String clientVersion = client == null ? "" : client.optString("clientVersion", "");
         if (clientVersion.isEmpty()) {
             clientVersion = config.optString("INNERTUBE_CLIENT_VERSION", "");
@@ -499,7 +494,7 @@ final class YouTubeChatSource implements Runnable {
                 "var ytInitialPlayerResponse =",
                 "ytInitialPlayerResponse ="
         );
-        JSONObject liveChatRenderer = getObjectPath(
+        JSONObject liveChatRenderer = JsonUtils.findObject(
                 initialData,
                 "contents",
                 "twoColumnWatchNextResults",
@@ -557,7 +552,7 @@ final class YouTubeChatSource implements Runnable {
         )
                 ? TimedComments.findCommentsContinuation(initialData)
                 : null;
-        JSONObject videoDetails = getObjectPath(playerResponse, "videoDetails");
+        JSONObject videoDetails = JsonUtils.findObject(playerResponse, "videoDetails");
         long videoLengthMs = videoDetails == null ? 0 : videoDetails.optLong("lengthSeconds") * 1000;
 
         return new PageState(
@@ -582,9 +577,9 @@ final class YouTubeChatSource implements Runnable {
     }
 
     private Continuation fetchAllMessagesReplayContinuation(String continuation)
-            throws IOException, JSONException {
+            throws IOException {
         String url = YOUTUBE_ORIGIN + "/live_chat_replay?continuation="
-                + URLEncoder.encode(continuation, StandardCharsets.UTF_8.name())
+                + UrlEncoding.encode(continuation)
                 + "&hl=en";
         String html = request(url, null, null, null);
         JSONObject initialData = parseMarkedObject(html, INITIAL_DATA_MARKERS);
@@ -696,7 +691,7 @@ final class YouTubeChatSource implements Runnable {
     private JSONObject postInnertube(PageState state, String path, JSONObject body)
             throws IOException, JSONException {
         String endpoint = YOUTUBE_ORIGIN + "/youtubei/v1/" + path + "?key="
-                + URLEncoder.encode(state.apiKey, StandardCharsets.UTF_8.name())
+                + UrlEncoding.encode(state.apiKey)
                 + "&prettyPrint=false";
         body.put("context", state.context);
 
@@ -736,10 +731,7 @@ final class YouTubeChatSource implements Runnable {
                     connection.setRequestProperty("X-Goog-Visitor-Id", visitorData);
                 }
                 byte[] bytes = requestBody.getBytes(StandardCharsets.UTF_8);
-                connection.setFixedLengthStreamingMode(bytes.length);
-                try (OutputStream output = connection.getOutputStream()) {
-                    output.write(bytes);
-                }
+                Requester.writeBody(connection, bytes);
             }
 
             final int status = connection.getResponseCode();
@@ -757,11 +749,11 @@ final class YouTubeChatSource implements Runnable {
     private List<NiconicoComment> deduplicate(List<NiconicoComment> comments) {
         List<NiconicoComment> result = new ArrayList<>();
         for (NiconicoComment comment : comments) {
-            if (comment.id != null && !comment.id.isEmpty()) {
-                if (!seenIds.add(comment.id)) {
+            if (comment.id() != null && !comment.id().isEmpty()) {
+                if (!seenIds.add(comment.id())) {
                     continue;
                 }
-                seenIdOrder.addLast(comment.id);
+                seenIdOrder.addLast(comment.id());
                 while (seenIdOrder.size() > MAX_SEEN_IDS) {
                     seenIds.remove(seenIdOrder.removeFirst());
                 }
@@ -846,25 +838,10 @@ final class YouTubeChatSource implements Runnable {
         return null;
     }
 
-    @Nullable
-    static JSONObject getObjectPath(@Nullable JSONObject root, String... path) {
-        if (root == null) {
-            return null;
-        }
-        JSONObject value = root;
-        for (String key : path) {
-            value = value.optJSONObject(key);
-            if (value == null) {
-                return null;
-            }
-        }
-        return value;
-    }
-
     private static JSONArray getReplayFilterItems(JSONObject data) {
         JSONObject liveChat = getLiveChatContinuation(data);
         if (liveChat == null) {
-            liveChat = getObjectPath(
+            liveChat = JsonUtils.findObject(
                     data,
                     "contents",
                     "twoColumnWatchNextResults",
@@ -872,19 +849,8 @@ final class YouTubeChatSource implements Runnable {
                     "liveChatRenderer"
             );
         }
-        JSONObject header = liveChat == null
-                ? null
-                : liveChat.optJSONObject("header");
-        JSONObject headerRenderer = header == null
-                ? null
-                : header.optJSONObject("liveChatHeaderRenderer");
-        JSONObject viewSelector = headerRenderer == null
-                ? null
-                : headerRenderer.optJSONObject("viewSelector");
-        JSONObject menu = viewSelector == null
-                ? null
-                : viewSelector.optJSONObject("sortFilterSubMenuRenderer");
-        return menu == null ? null : menu.optJSONArray("subMenuItems");
+        return JsonUtils.findArray(
+                liveChat, "header", "liveChatHeaderRenderer", "viewSelector", "sortFilterSubMenuRenderer", "subMenuItems");
     }
 
     private static String getFilterItemText(JSONObject item) {
@@ -897,10 +863,9 @@ final class YouTubeChatSource implements Runnable {
         if (value instanceof String) {
             return (String) value;
         }
-        if (!(value instanceof JSONObject)) {
+        if (!(value instanceof JSONObject object)) {
             return "";
         }
-        JSONObject object = (JSONObject) value;
         String text = extractText(object);
         if (!text.isEmpty()) {
             return text;
@@ -913,11 +878,11 @@ final class YouTubeChatSource implements Runnable {
 
     /**
      * Premieres carry live broadcast details like a live stream, but are not live content.
-     * The broadcast end time then tells a running premiere from one that has ended.
+     * The broadcast end time then tells a running Premiere from one that has ended.
      */
     static VideoType getVideoType(@Nullable JSONObject playerResponse) {
-        JSONObject videoDetails = getObjectPath(playerResponse, "videoDetails");
-        JSONObject liveDetails = getObjectPath(
+        JSONObject videoDetails = JsonUtils.findObject(playerResponse, "videoDetails");
+        JSONObject liveDetails = JsonUtils.findObject(
                 playerResponse,
                 "microformat",
                 "playerMicroformatRenderer",
@@ -935,35 +900,24 @@ final class YouTubeChatSource implements Runnable {
     }
 
     private static boolean isEndedLiveBroadcast(JSONObject playerResponse) {
-        JSONObject microformat = playerResponse == null
-                ? null
-                : playerResponse.optJSONObject("microformat");
-        JSONObject playerMicroformat = microformat == null
-                ? null
-                : microformat.optJSONObject("playerMicroformatRenderer");
-        JSONObject liveDetails = playerMicroformat == null
-                ? null
-                : playerMicroformat.optJSONObject("liveBroadcastDetails");
+        JSONObject liveDetails = JsonUtils.findObject(
+                playerResponse, "microformat", "playerMicroformatRenderer", "liveBroadcastDetails");
         return liveDetails != null && !liveDetails.optString("endTimestamp", "").isEmpty();
     }
 
     private static JSONObject getLiveChatContinuation(JSONObject response) {
         JSONObject contents = response.optJSONObject("continuationContents");
         if (contents == null) {
-            JSONObject nestedResponse = response.optJSONObject("response");
-            contents = nestedResponse == null
-                    ? null
-                    : nestedResponse.optJSONObject("continuationContents");
+            contents = JsonUtils.findObject(response, "response", "continuationContents");
         }
-        return contents == null ? null : contents.optJSONObject("liveChatContinuation");
+        return JsonUtils.findObject(contents, "liveChatContinuation");
     }
 
     static Continuation findContinuation(Object value, String... keys) {
         if (value == null || value == JSONObject.NULL) {
             return null;
         }
-        if (value instanceof JSONArray) {
-            JSONArray array = (JSONArray) value;
+        if (value instanceof JSONArray array) {
             for (int index = 0; index < array.length(); index++) {
                 Continuation found = findContinuation(array.opt(index), keys);
                 if (found != null) {
@@ -972,11 +926,10 @@ final class YouTubeChatSource implements Runnable {
             }
             return null;
         }
-        if (!(value instanceof JSONObject)) {
+        if (!(value instanceof JSONObject object)) {
             return null;
         }
 
-        JSONObject object = (JSONObject) value;
         for (String key : keys) {
             JSONObject continuationData = object.optJSONObject(key);
             if (continuationData == null) {
@@ -1007,12 +960,8 @@ final class YouTubeChatSource implements Runnable {
             return comments;
         }
 
-        for (int index = 0; index < actions.length(); index++) {
-            JSONObject action = actions.optJSONObject(index);
-            JSONObject addAction = action == null
-                    ? null
-                    : action.optJSONObject("addChatItemAction");
-            JSONObject item = addAction == null ? null : addAction.optJSONObject("item");
+        for (JSONObject action : JsonUtils.objects(actions)) {
+            JSONObject item = JsonUtils.findObject(action, "addChatItemAction", "item");
             NiconicoComment comment = parseComment(item, -1);
             if (comment != null) {
                 comments.add(comment);
@@ -1028,11 +977,8 @@ final class YouTubeChatSource implements Runnable {
             return new ReplayParseResult(comments, maxVideoOffsetMs);
         }
 
-        for (int index = 0; index < actions.length(); index++) {
-            JSONObject action = actions.optJSONObject(index);
-            JSONObject replayAction = action == null
-                    ? null
-                    : action.optJSONObject("replayChatItemAction");
+        for (JSONObject action : JsonUtils.objects(actions)) {
+            JSONObject replayAction = JsonUtils.findObject(action, "replayChatItemAction");
             if (replayAction == null) {
                 continue;
             }
@@ -1048,12 +994,8 @@ final class YouTubeChatSource implements Runnable {
             if (innerActions == null) {
                 continue;
             }
-            for (int innerIndex = 0; innerIndex < innerActions.length(); innerIndex++) {
-                JSONObject innerAction = innerActions.optJSONObject(innerIndex);
-                JSONObject addAction = innerAction == null
-                        ? null
-                        : innerAction.optJSONObject("addChatItemAction");
-                JSONObject item = addAction == null ? null : addAction.optJSONObject("item");
+            for (JSONObject innerAction : JsonUtils.objects(innerActions)) {
+                JSONObject item = JsonUtils.findObject(innerAction, "addChatItemAction", "item");
                 if (isBeforeReplayStart(item)) {
                     continue;
                 }
@@ -1142,11 +1084,7 @@ final class YouTubeChatSource implements Runnable {
             return new ParsedMessage("", segments);
         }
         StringBuilder result = new StringBuilder();
-        for (int index = 0; index < runs.length(); index++) {
-            JSONObject run = runs.optJSONObject(index);
-            if (run == null) {
-                continue;
-            }
+        for (JSONObject run : JsonUtils.objects(runs)) {
             String text = normalizeMessageText(run.optString("text", ""));
             if (!text.isEmpty()) {
                 result.append(text);
@@ -1155,7 +1093,7 @@ final class YouTubeChatSource implements Runnable {
             }
 
             JSONObject emoji = run.optJSONObject("emoji");
-            JSONArray shortcuts = emoji == null ? null : emoji.optJSONArray("shortcuts");
+            JSONArray shortcuts = JsonUtils.findArray(emoji, "shortcuts");
             String fallback = shortcuts == null ? "" : shortcuts.optString(0, "");
             if (fallback.isEmpty() && emoji != null) {
                 fallback = emoji.optString("emojiId", "");
@@ -1176,19 +1114,14 @@ final class YouTubeChatSource implements Runnable {
     }
 
     private static String getBestEmojiImageUrl(JSONObject emoji) {
-        JSONObject image = emoji == null ? null : emoji.optJSONObject("image");
-        JSONArray thumbnails = image == null ? null : image.optJSONArray("thumbnails");
+        JSONArray thumbnails = JsonUtils.findArray(emoji, "image", "thumbnails");
         if (thumbnails == null) {
             return "";
         }
 
         String bestUrl = "";
         long bestArea = -1;
-        for (int index = 0; index < thumbnails.length(); index++) {
-            JSONObject thumbnail = thumbnails.optJSONObject(index);
-            if (thumbnail == null) {
-                continue;
-            }
+        for (JSONObject thumbnail : JsonUtils.objects(thumbnails)) {
             String url = thumbnail.optString("url", "");
             if (url.isEmpty()) {
                 continue;
@@ -1208,11 +1141,8 @@ final class YouTubeChatSource implements Runnable {
         if (badges == null) {
             return false;
         }
-        for (int index = 0; index < badges.length(); index++) {
-            JSONObject badge = badges.optJSONObject(index);
-            JSONObject badgeRenderer = badge == null
-                    ? null
-                    : badge.optJSONObject("liveChatAuthorBadgeRenderer");
+        for (JSONObject badge : JsonUtils.objects(badges)) {
+            JSONObject badgeRenderer = JsonUtils.findObject(badge, "liveChatAuthorBadgeRenderer");
             if (badgeRenderer != null && badgeRenderer.has("customThumbnail")) {
                 return true;
             }
@@ -1272,6 +1202,7 @@ final class YouTubeChatSource implements Runnable {
         }
     }
 
+    @SuppressWarnings("ClassCanBeRecord")
     private static final class ParsedMessage {
         final String text;
         final List<NiconicoComment.Segment> segments;
@@ -1285,27 +1216,24 @@ final class YouTubeChatSource implements Runnable {
     enum VideoType {
         /** A live stream or the replay of one. */
         LIVE_STREAM,
-        /** A premiere while it is being shown. */
+        /** A Premiere while it is being shown. */
         LIVE_PREMIERE,
-        /** A premiere that has ended, which plays like a regular video with a chat replay. */
+        /** A Premiere that has ended, which plays like a regular video with a chat replay. */
         ENDED_PREMIERE,
         /** The player response did not say. Comments stay on, as before this setting existed. */
         UNKNOWN;
 
         boolean isShown() {
-            switch (this) {
-                case LIVE_STREAM:
-                    return Settings.NICONICO_COMMENTS_LIVE_STREAMS.get();
-                case LIVE_PREMIERE:
-                    return Settings.NICONICO_COMMENTS_LIVE_PREMIERES.get();
-                case ENDED_PREMIERE:
-                    return Settings.NICONICO_COMMENTS_ENDED_PREMIERES.get();
-                default:
-                    return true;
-            }
+            return switch (this) {
+                case LIVE_STREAM -> Settings.NICONICO_COMMENTS_LIVE_STREAMS.get();
+                case LIVE_PREMIERE -> Settings.NICONICO_COMMENTS_LIVE_PREMIERES.get();
+                case ENDED_PREMIERE -> Settings.NICONICO_COMMENTS_ENDED_PREMIERES.get();
+                default -> true;
+            };
         }
     }
 
+    @SuppressWarnings("ClassCanBeRecord")
     private static final class PageState {
         final String apiKey;
         final String clientVersion;
@@ -1345,6 +1273,7 @@ final class YouTubeChatSource implements Runnable {
         }
     }
 
+    @SuppressWarnings("ClassCanBeRecord")
     private static final class ChatPage {
         final List<NiconicoComment> comments;
         final Continuation continuation;
@@ -1361,6 +1290,7 @@ final class YouTubeChatSource implements Runnable {
         }
     }
 
+    @SuppressWarnings("ClassCanBeRecord")
     static final class ReplayParseResult {
         final List<NiconicoComment> comments;
         final long maxVideoOffsetMs;
@@ -1371,6 +1301,7 @@ final class YouTubeChatSource implements Runnable {
         }
     }
 
+    @SuppressWarnings("ClassCanBeRecord")
     static final class Continuation {
         final String value;
         final long timeoutMs;

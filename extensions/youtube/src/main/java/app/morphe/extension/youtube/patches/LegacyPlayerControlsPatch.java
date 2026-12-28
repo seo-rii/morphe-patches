@@ -19,8 +19,8 @@ import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
 import app.morphe.extension.shared.patches.components.ContextInterface;
 import app.morphe.extension.shared.settings.Setting;
-import app.morphe.extension.shared.spoof.SpoofAppVersionPatch;
 import app.morphe.extension.youtube.patches.spans.MetapanelTextColorFilter;
+import app.morphe.extension.youtube.patches.spoof.SpoofAppVersionPatch;
 import app.morphe.extension.youtube.settings.Settings;
 
 import java.util.Collections;
@@ -33,18 +33,18 @@ public class LegacyPlayerControlsPatch {
     public static final class RestoreOldPlayerButtonsAvailability implements Setting.Availability {
         @Override
         public boolean isAvailable() {
-            return VersionCheckPatch.IS_20_31_OR_GREATER && !SpoofAppVersionPatch.isSpoofingToLessThan("20.31.00");
+            return SpoofAppVersionPatch.HAS_EXPERIMENTAL_ICONS;
         }
     }
 
     public static final boolean RESTORE_OLD_PLAYER_BUTTONS =
             Settings.RESTORE_OLD_PLAYER_BUTTONS.get()
-                    || !VersionCheckPatch.IS_20_31_OR_GREATER
-                    || SpoofAppVersionPatch.isSpoofingToLessThan("20.31.00");
+                    || !SpoofAppVersionPatch.HAS_EXPERIMENTAL_ICONS;
 
     /**
      * Injection point.
      */
+    @SuppressWarnings("SameReturnValue")
     public static boolean useNullBottomGradient() {
         return RESTORE_OLD_PLAYER_BUTTONS;
     }
@@ -67,6 +67,7 @@ public class LegacyPlayerControlsPatch {
     /**
      * Injection point.
      */
+    @SuppressWarnings("SameReturnValue")
     public static boolean forcePlayerSeekbar(boolean original) {
         if (!original) {
             Logger.printDebug(() -> "Player seekbar feature flag is off");
@@ -82,6 +83,7 @@ public class LegacyPlayerControlsPatch {
     /**
      * Injection point.
      */
+    @SuppressWarnings("SameReturnValue")
     public static boolean disableNewPlayerOverlays(boolean original) {
         newPlayerOverlaysOriginal = original;
         return false;
@@ -100,8 +102,9 @@ public class LegacyPlayerControlsPatch {
      * <p>
      * The elevated player shows the video metadata over the ambient mode colors of the player,
      * and the light theme text can not be read over the dark colors, so the elevated player is turned off
-     * (https://github.com/MorpheApp/morphe-patches/issues/3703).
+     * (<a href="https://github.com/MorpheApp/morphe-patches/issues/3703">issue 3703</a>).
      */
+    @SuppressWarnings("SameReturnValue")
     public static boolean useElevatedPlayer(boolean original) {
         if (original) {
             elevatedPlayerTurnedOff = true;
@@ -119,10 +122,11 @@ public class LegacyPlayerControlsPatch {
      * with the dark theme text colors, which are drawn over the dark colors of the elevated player.
      * The elevated player is turned off, so with the light theme the text is drawn over the light
      * background of the watch page and can not be read
-     * (https://github.com/MorpheApp/morphe-patches/issues/3809).
+     * (<a href="https://github.com/MorpheApp/morphe-patches/issues/3809">issue 3809</a>).
      *
      * @return If the dark theme text colors of the video metadata panel must be replaced.
      */
+    @SuppressWarnings("BooleanMethodIsAlwaysInverted")
     public static boolean fixMetapanelTextColors() {
         return elevatedPlayerTurnedOff && !Utils.isDarkModeEnabled();
     }
@@ -166,7 +170,7 @@ public class LegacyPlayerControlsPatch {
      * @return The tint color of an image of the Elements templates.
      */
     public static int getImageTintColor(int color) {
-        final Object image = tintImage.get();
+        Object image = tintImage.get();
         tintImage.remove();
         try {
             if (color == 0 || image == null || !MetapanelTextColorFilter.isLightColor(color)
@@ -227,6 +231,7 @@ public class LegacyPlayerControlsPatch {
     /**
      * Injection point.
      */
+    @SuppressWarnings("SameReturnValue")
     public static boolean useModernPlayerTopControls(boolean original) {
         if (original) {
             Logger.printDebug(() -> "useModernPlayerTopControls is set on");
