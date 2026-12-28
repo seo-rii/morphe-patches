@@ -2,6 +2,7 @@
 """Inspect an actually built .mpp; this is not an APK/device connectivity test."""
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import re
 import struct
@@ -101,7 +102,17 @@ def main():
             required.update(re.findall(r'"(morphe_wireguard_[a-z0-9_]+)"', source.read_text()))
         require(required <= set(resource_names), "Some WireGuard UI strings are missing from bundle")
         require(all(resource_names.count(name) == 1 for name in required), "Duplicate WireGuard strings")
-        print(f"PASS UI resources: {len(required)} keys; original and dependency notices present")
+        wireguard_names = {name for name in resource_names if name.startswith("morphe_wireguard_")}
+        require(len(wireguard_names) == 60, "Unexpected WireGuard UI string count")
+        # The upstream converter indexes each language's JSON array by default-locale key order.
+        default_order = dict.fromkeys(resource_names)
+        locales = ("de-rDE", "es-rES", "fr-rFR", "ja-rJP", "ko-rKR", "pt-rBR", "zh-rCN", "zh-rTW")
+        for locale in locales:
+            array = json.loads(bundle.read(f"addresources-json/values-{locale}/shared-youtube.json"))
+            texts = dict(zip(default_order, array))
+            missing = {name for name in wireguard_names if not texts.get(name)}
+            require(not missing, f"WireGuard translations missing in {locale}: {sorted(missing)}")
+        print(f"PASS UI resources: {len(wireguard_names)} keys in English and {len(locales)} translations")
 
         manifest = bundle.read("META-INF/MANIFEST.MF").decode("utf-8").replace("\r\n ", "")
         require(re.search(r"^Version: \S+", manifest, re.MULTILINE), "Bundle version is missing")
@@ -168,14 +179,19 @@ def main():
         disassembly = subprocess.run([str(args.dexdump), "-d", str(music_extension)],
                                      check=True, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE).stdout
-        direct_url_calls = re.findall(br"invoke-\S+[^\n]*Ljava/net/URL;\.(?:openConnection|openStream):",
-                                      disassembly)
-        require(not direct_url_calls, "Music extension still contains direct URL connection/stream calls")
+        sections = re.split(br"(?m)^\s*Class descriptor\s*:\s*'([^']+)'", disassembly)
+        direct_url_callers = {
+            owner for owner, body in zip(sections[1::2], sections[2::2])
+            if re.search(br"invoke-\S+[^\n]*Ljava/net/URL;\.(?:openConnection|openStream):", body)
+        }
+        casting = b"Lapp/morphe/extension/music/patches/casting/"
+        require(direct_url_callers == {casting + b"SonosDiscovery;", casting + b"SonosSoapClient;"},
+                f"Unexpected Music direct URL callers: {sorted(direct_url_callers)}")
         routed_calls = re.findall(
             br"invoke-static(?:/range)?[^\n]*Lapp/morphe/extension/shared/requests/Requester;\.openConnection:",
             disassembly)
         require(len(routed_calls) >= 16, "Music Requester routing calls are unexpectedly missing")
-        print(f"PASS Music DEX routing: {len(routed_calls)} Requester calls, no direct URL connection/stream calls")
+        print(f"PASS Music DEX routing: {len(routed_calls)} Requester calls and two local Sonos callers")
         print("PASS both app patch DEX classes, shared/Music extension DEX and three exact JNI signatures")
     print("PASS bundle inspection; APK application and device connectivity NOT tested")
 
