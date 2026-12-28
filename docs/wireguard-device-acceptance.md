@@ -23,7 +23,9 @@ setup being tested.
   selector includes both `WireGuard proxy (experimental)` and `Network proxy`
   by default. WireGuard requires YouTube 20.47.62 or newer. Test a recommended
   Music target on each side of its 9.20 proxy API branch.
-  Both apps require `arm64-v8a` or `x86_64` only.
+  The APK must contain `arm64-v8a` or `x86_64` libraries. For a universal APK,
+  confirm the original ABI directories remain and WireGuard libraries appear only
+  under the supported 64-bit directories present in the original.
   Use a normal APK installation, not root mounting. Confirm the installed process
   ABI matches the packaged `libmorphewireguard.so` and there is no JNI/load error.
 - [ ] **NOT YET RUN:** Verify the settings Activity is not exported, no

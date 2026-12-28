@@ -1,6 +1,6 @@
 # Building the unofficial WireGuard bundle from source
 
-The v2.8.0 source merges the official Morphe Patches `main` at
+The v2.8.1 source is based on the official Morphe Patches `main` at
 `99002f12e624a9003d5379faf25a22adb9d04aa1`, which includes the v2.8.0 release and
 its published metadata. The app-local WireGuard implementation and localized
 settings are included in the custom bundle.
@@ -104,7 +104,7 @@ releases that used GitHub Packages.
 Use actual paths for the bundle and installed Android SDK/NDK:
 
 ```sh
-wireguard_bundle=patches/build/libs/patches-2.8.0.mpp
+wireguard_bundle=patches/build/libs/patches-2.8.1.mpp
 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 python3 scripts/verify-wireguard-bundle.py "$wireguard_bundle" \
   --dexdump "$ANDROID_HOME/build-tools/37.0.0/dexdump"
