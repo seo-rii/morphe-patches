@@ -66,7 +66,7 @@ public class SharedYouTubeSettings extends BaseSettings {
 
     // WireGuard profile/private keys are encrypted outside preferences and excluded from backups.
     // Do not export the enable flag: restoring it without its profile must not enable broken routing.
-    public static final BooleanSetting WIREGUARD_ENABLED = new BooleanSetting("morphe_wireguard_enabled", FALSE, true, false);
+    public static final BooleanSetting WIREGUARD_ENABLED = new BooleanSetting("morphe_wireguard_enabled", FALSE, true, ImportExport.EXCLUDE);
 
     public static final BooleanSetting DISABLE_DRC_AUDIO = new BooleanSetting("morphe_disable_drc_audio_stream", FALSE, true);
     public static final BooleanSetting DISABLE_LOUDNESS_NORMALIZATION = new BooleanSetting("morphe_disable_loudness_normalization", FALSE, true);
