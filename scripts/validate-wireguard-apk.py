@@ -29,6 +29,8 @@ import zipfile
 PACKAGE = "app.morphe.extension.shared.wireguard."
 ACTIVITY = PACKAGE + "WireGuardSettingsActivity"
 SUPPORTED_ABIS = {"arm64-v8a", "x86_64"}
+NATIVE_LIBRARY = re.compile(r"lib/([^/]+)/[^/]+\.so")
+WIREGUARD_LIBRARY = "libmorphewireguard.so"
 APP_PACKAGES = {"com.google.android.youtube", "com.google.android.apps.youtube.music"}
 JNI_PREFIX = "Java_app_morphe_extension_shared_wireguard_NativeTunnel_"
 REPO = Path(__file__).resolve().parents[1]
@@ -225,7 +227,7 @@ def bundle_helpers():
 
 def native_abis(names):
     return {match[1] for name in names
-            if (match := re.fullmatch(r"lib/([^/]+)/[^/]+\.so", name))}
+            if (match := NATIVE_LIBRARY.fullmatch(name))}
 
 
 def parse_abis(text):
@@ -237,12 +239,30 @@ def parse_abis(text):
 
 def select_abis(available, requested=None, allow_universal=False):
     require(available, "Stock APK has no complete native architecture")
-    chosen = set(available if requested is None else requested)
+    if requested is None:
+        require(available & SUPPORTED_ABIS, "Stock APK must contain a supported 64-bit ABI")
+        return set(available)
+    chosen = set(requested)
     require(chosen and chosen <= SUPPORTED_ABIS, "Selected architectures must be supported 64-bit ABIs")
     require(chosen <= available, "Selected architecture is absent from the original APK")
     require(allow_universal or available <= SUPPORTED_ABIS,
             "Stock APK contains unsupported architectures; explicit derived-input mode is required")
     return chosen
+
+
+def check_native_layout(stock_names, patched_names, expected_abis):
+    require(native_abis(patched_names) == expected_abis,
+            "Patched APK architecture set differs from the expected app ABIs")
+    retained = {name for name in stock_names
+                if (match := NATIVE_LIBRARY.fullmatch(name)) and match[1] in expected_abis}
+    missing = retained - set(patched_names)
+    require(not missing, f"Patched APK is missing original native libraries: {sorted(missing)}")
+    wireguard_abis = expected_abis & SUPPORTED_ABIS
+    payload_paths = {name for name in patched_names if NATIVE_LIBRARY.fullmatch(name)
+                     and name.endswith("/" + WIREGUARD_LIBRARY)}
+    require(payload_paths == {f"lib/{abi}/{WIREGUARD_LIBRARY}" for abi in wireguard_abis},
+            f"Unexpected WireGuard native payload paths: {sorted(payload_paths)}")
+    return wireguard_abis, retained
 
 
 def signer_digests(output):
@@ -372,7 +392,8 @@ def apk_metadata(aapt2, apk):
             "version_code": values.get("versionCode")}
 
 
-def inspect_apk(apk, stock, bundle_path, build_tools, readelf, selected_abis=None):
+def inspect_apk(apk, stock, bundle_path, build_tools, readelf, selected_abis=None, *,
+                verify_native_contents=False):
     aapt2, dexdump = build_tools / "aapt2", build_tools / "dexdump"
     helpers = bundle_helpers()
     with zipfile.ZipFile(apk) as patched, zipfile.ZipFile(stock) as original, \
@@ -382,11 +403,19 @@ def inspect_apk(apk, stock, bundle_path, build_tools, readelf, selected_abis=Non
         check_zip(bundle)
         original_abis = native_abis(stock_names)
         abis = select_abis(original_abis, selected_abis, allow_universal=selected_abis is not None)
-        require(native_abis(names) == abis, "Patched APK architecture set differs from stock APK")
+        wireguard_abis, retained = check_native_layout(stock_names, names, abis)
+        if verify_native_contents:
+            # Focused validation selects WireGuard and its dependencies. The normal default
+            # selection may also apply upstream patches that modify these libraries.
+            for name in sorted(retained):
+                with original.open(name) as before, patched.open(name) as after:
+                    for data in iter(lambda: before.read(1024 * 1024), b""):
+                        require(after.read(len(data)) == data, f"Original native library changed: {name}")
+                    require(not after.read(1), f"Original native library changed: {name}")
         native = {}
-        for abi in sorted(abis):
-            data = patched.read(f"lib/{abi}/libmorphewireguard.so")
-            require(data == bundle.read(f"wireguard/{abi}/libmorphewireguard.so"),
+        for abi in sorted(wireguard_abis):
+            data = patched.read(f"lib/{abi}/{WIREGUARD_LIBRARY}")
+            require(data == bundle.read(f"wireguard/{abi}/{WIREGUARD_LIBRARY}"),
                     f"APK native payload differs from bundle: {abi}")
             helpers.check_elf(data, abi)
             path = Path(temporary) / (abi + ".so")
@@ -458,6 +487,8 @@ def inspect_apk(apk, stock, bundle_path, build_tools, readelf, selected_abis=Non
             "stock_sha256": sha256(stock), "bundle_sha256": sha256(bundle_path),
             "stock": apk_metadata(aapt2, stock), "patched": apk_metadata(aapt2, apk),
             "original_abis": sorted(original_abis), "selected_abis": sorted(abis),
+            "wireguard_abis": sorted(wireguard_abis), "original_native_entries_retained": len(retained),
+            "original_native_contents_verified": verify_native_contents,
             "native_sha256": native, "license_files": len(paths),
             "network_hook_calls_from_app_code": network_calls,
             "network_hook_caller_classes": {name: sorted(values) for name, values in network_classes.items()},
@@ -559,14 +590,17 @@ def matrix(args):
             directory.mkdir(mode=0o700)
             output, result = directory / "patched-unsigned.apk", directory / "desktop-result.json"
             command = [str(args.java), "-jar", str(args.desktop), "patch", "-p", str(args.bundle),
-                       "--validate", "--unsigned", "--striplibs", ",".join(sorted(abis)),
+                       "--validate", "--unsigned",
                        "-t", str(directory / "scratch"), "-o", str(output), "-r", str(result)]
+            if args.abis is not None:
+                command += ["--striplibs", ",".join(sorted(abis))]
             if selection == "focused":
                 command += ["--exclusive", "-e", "WireGuard proxy (experimental)"]
             command.append(str(patch_input))
             record = {"label": label, "selection": selection, "command": command,
                       "stock_sha256": sha256(apk), "stock": metadata, "status": "FAIL",
                       "original_abis": sorted(original_abis), "selected_abis": sorted(abis),
+                      "wireguard_abis": sorted(abis & SUPPORTED_ABIS),
                       "patch_input": str(patch_input), "patch_input_sha256": sha256(patch_input),
                       "input_kind": "unsigned-derived-64-bit-fixture" if derivation else "stock-original",
                       "force_compatibility": False, "derivation": derivation,
@@ -583,7 +617,8 @@ def matrix(args):
                 desktop_report = json.loads(result.read_text())
                 check_desktop_result(desktop_report)
                 record["inspection"] = inspect_apk(output, apk, args.bundle, args.build_tools,
-                                                   args.readelf, abis)
+                                                   args.readelf, args.abis,
+                                                   verify_native_contents=selection == "focused")
                 require(record["inspection"]["bundle_sha256"] == report["bundle_sha256"]
                         and record["inspection"]["stock_sha256"] == record["stock_sha256"]
                         and sha256(patch_input) == record["patch_input_sha256"],
@@ -610,7 +645,8 @@ def main():
                              default=Path(value) if (value := shutil.which("llvm-readelf")
                                                       or shutil.which("readelf")) else None)
         command.add_argument("--abis", type=parse_abis,
-                             help="Exact supported ABI subset to inspect/keep, e.g. arm64-v8a")
+                             help="Exact supported ABI subset to inspect/keep, e.g. arm64-v8a. "
+                                  "Omit to retain all app ABIs.")
         if name == "inspect":
             command.add_argument("--apk", required=True, type=Path)
             command.add_argument("--stock-apk", required=True, type=Path)

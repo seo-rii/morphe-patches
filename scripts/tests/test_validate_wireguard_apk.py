@@ -220,9 +220,9 @@ class AbiDerivationIntegrityTest(unittest.TestCase):
         # carry Google's signature. CLI derivation obtains this report via apksigner.
         return original, payloads, verified
 
-    def test_default_rejects_universal_input(self):
-        with self.assertRaisesRegex(RuntimeError, "supported 64-bit"):
-            INSPECTOR.select_abis({"arm64-v8a", "armeabi-v7a", "x86_64", "x86"})
+    def test_default_retains_universal_input_abis(self):
+        universal = {"arm64-v8a", "armeabi-v7a", "x86_64", "x86"}
+        self.assertEqual(INSPECTOR.select_abis(universal), universal)
         with self.assertRaisesRegex(RuntimeError, "explicit derived-input"):
             INSPECTOR.select_abis({"arm64-v8a", "armeabi-v7a"}, {"arm64-v8a"})
 
@@ -232,9 +232,61 @@ class AbiDerivationIntegrityTest(unittest.TestCase):
         self.assertEqual(INSPECTOR.select_abis({"arm64-v8a", "x86_64"}, {"x86_64"}), {"x86_64"})
 
     def test_missing_or_unsupported_architecture_is_rejected(self):
+        with self.assertRaisesRegex(RuntimeError, "supported 64-bit"):
+            INSPECTOR.select_abis({"armeabi-v7a", "x86"})
         for selected in ({"x86_64"}, {"armeabi-v7a"}, set()):
             with self.subTest(selected=selected), self.assertRaises(RuntimeError):
                 INSPECTOR.select_abis({"arm64-v8a"}, selected, allow_universal=True)
+
+    def test_universal_output_retains_stock_libraries_and_limits_wireguard_payloads(self):
+        universal = {"arm64-v8a", "armeabi-v7a", "x86_64", "x86"}
+        stock = {f"lib/{abi}/libapp.so" for abi in universal} | {"lib/x86/libextra.so"}
+        patched = stock | {f"lib/{abi}/libmorphewireguard.so" for abi in INSPECTOR.SUPPORTED_ABIS}
+        self.assertEqual(INSPECTOR.check_native_layout(stock, patched, universal),
+                         (INSPECTOR.SUPPORTED_ABIS, stock))
+        with self.assertRaisesRegex(RuntimeError, "missing original native libraries"):
+            INSPECTOR.check_native_layout(stock, patched - {"lib/x86/libextra.so"}, universal)
+        for invalid in (patched - {"lib/x86_64/libmorphewireguard.so"},
+                        patched | {"lib/x86/libmorphewireguard.so"}):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(RuntimeError, "payload paths"):
+                INSPECTOR.check_native_layout(stock, invalid, universal)
+
+    def test_matrix_runs_original_universal_apk_without_stripping(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            original, _, verified = self.fixture(directory)
+            desktop = directory / "desktop.jar"
+            bundle = directory / "bundle.mpp"
+            desktop.write_bytes(b"Desktop fixture")
+            bundle.write_bytes(b"bundle fixture")
+            args = argparse.Namespace(target=[("universal", original)], output_dir=directory / "output",
+                                      java=Path("java"), desktop=desktop, bundle=bundle,
+                                      build_tools=directory, readelf=Path("readelf"), abis=None,
+                                      derive_64bit_input=False, default_selection=False)
+
+            def record_desktop_result(command, **kwargs):
+                result_path = Path(command[command.index("-r") + 1])
+                result_path.write_text(json.dumps({"success": True, "appliedPatches": [
+                    "WireGuard proxy (experimental)"]}))
+                return mock.Mock(**{"wait.return_value": 0})
+
+            with mock.patch.object(INSPECTOR, "apk_metadata", return_value={"package": "com.google.android.youtube"}), \
+                    mock.patch.object(INSPECTOR.subprocess, "run", return_value=mock.Mock(
+                        returncode=0, stdout=b"", stderr=b'openjdk version "21.0.13"')), \
+                    mock.patch.object(INSPECTOR.subprocess, "Popen", side_effect=record_desktop_result) as desktop_run, \
+                    mock.patch.object(INSPECTOR, "inspect_apk", return_value={
+                        "bundle_sha256": INSPECTOR.sha256(bundle), "stock_sha256": verified["sha256"]}) as inspect, \
+                    mock.patch("builtins.print"):
+                self.assertEqual(INSPECTOR.matrix(args), 0)
+
+            command = desktop_run.call_args.args[0]
+            self.assertNotIn("--striplibs", command)
+            self.assertEqual(command[-1], str(original))
+            self.assertIsNone(inspect.call_args.args[-1])
+            self.assertTrue(inspect.call_args.kwargs["verify_native_contents"])
+            record = json.loads((args.output_dir / "summary.json").read_text())["runs"][0]
+            self.assertEqual(set(record["selected_abis"]), {"arm64-v8a", "armeabi-v7a", "x86_64", "x86"})
+            self.assertEqual(set(record["wireguard_abis"]), INSPECTOR.SUPPORTED_ABIS)
 
     def test_cli_abi_parser_rejects_empty_duplicates_and_32bit(self):
         for text in ("", "arm64-v8a,", "arm64-v8a,arm64-v8a", "x86", "armeabi-v7a"):
