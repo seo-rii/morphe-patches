@@ -157,6 +157,10 @@ public class NetworkProxyBoundaryTest {
         stubs.put("app.morphe.extension.shared.requests.proxy.PlaintextHttpURLConnection", """
                 package app.morphe.extension.shared.requests.proxy;
                 public class PlaintextHttpURLConnection extends boundary.NetworkScenario.Connection {
+                    public static PlaintextHttpURLConnection openDirect(java.net.URL url) {
+                        throw new AssertionError("Unexpected direct fallback for " + url);
+                    }
+
                     public PlaintextHttpURLConnection(java.net.HttpURLConnection connection) {
                         super(connection.getURL());
                     }
