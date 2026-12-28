@@ -16,13 +16,23 @@ class WireGuardNativePayloadTest {
     }
 
     @Test
+    fun `selects only supported payloads from an APK with mixed architectures`() {
+        assertEquals(setOf("arm64-v8a", "x86_64"), WireGuardNativePayload.selectAbis(listOf(
+            "lib/arm64-v8a/libcronet.so", "lib/armeabi-v7a/libcronet.so",
+            "lib/x86/libcronet.so", "lib/x86_64/libcronet.so",
+        )))
+        assertEquals(setOf("arm64-v8a"), WireGuardNativePayload.selectAbis(listOf(
+            "lib/arm64-v8a/libcronet.so", "lib/x86/libcronet.so", "assets/lib/x86_64/libcronet.so",
+        )))
+    }
+
+    @Test
     fun `rejects incomplete and unsupported inputs`() {
         assertFailsWith<IllegalArgumentException> { WireGuardNativePayload.selectAbis(emptyList()) }
         assertFailsWith<IllegalArgumentException> {
-            WireGuardNativePayload.selectAbis(listOf("lib/armeabi-v7a/libcronet.so"))
-        }
-        assertFailsWith<IllegalArgumentException> {
-            WireGuardNativePayload.selectAbis(listOf("lib/arm64-v8a/a.so", "lib/x86/b.so"))
+            WireGuardNativePayload.selectAbis(listOf(
+                "lib/armeabi-v7a/libcronet.so", "lib/x86/libcronet.so", "lib/arm64-v8a/readme.txt",
+            ))
         }
     }
 

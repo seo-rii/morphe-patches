@@ -14,7 +14,8 @@ val wireGuardProxyPatch = patch(
     name = "WireGuard proxy (experimental)",
     description = "Imports a WireGuard configuration and routes supported app requests through an " +
             "authenticated app-local proxy, without Android VPN permission. " +
-            "Requires a 64-bit YouTube 20.47.62 or newer APK. Root mounting is not supported. " +
+            "Requires YouTube 20.47.62 or newer with arm64-v8a or x86_64 libraries and a 64-bit process. " +
+            "Root mounting is not supported. " +
             "This is an unofficial, unverified-on-device prototype, not a system-wide VPN or kill switch.",
     // Install by default; WireGuard traffic itself remains explicitly opt-in.
     default = true,

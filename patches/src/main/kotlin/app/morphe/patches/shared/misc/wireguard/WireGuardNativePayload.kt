@@ -15,12 +15,14 @@ internal object WireGuardNativePayload {
         require(abis.isNotEmpty()) {
             "Cannot determine the APK architecture. Use a complete arm64-v8a or x86_64 APK for the selected app."
         }
-        val unsupported = abis - supportedAbis
-        require(unsupported.isEmpty()) {
-            "WireGuard preview supports only 64-bit APKs. Unsupported architectures: " +
-                    unsupported.sorted().joinToString() + ". Select an arm64-v8a or x86_64 APK."
+        // Universal APKs can retain the app's other libraries without receiving a WireGuard
+        // payload for those architectures.
+        val payloadAbis = abis.intersect(supportedAbis)
+        require(payloadAbis.isNotEmpty()) {
+            "WireGuard requires an APK with arm64-v8a or x86_64 libraries. Found only: " +
+                    abis.sorted().joinToString() + "."
         }
-        return abis
+        return payloadAbis
     }
 
     fun validateElf(abi: String, bytes: ByteArray) {
