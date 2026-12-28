@@ -23,6 +23,8 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Scanner;
+import org.json.JSONObject;
 import app.morphe.extension.shared.ResourceUtils;
 import app.morphe.extension.shared.StringRef;
 import app.morphe.extension.shared.Utils;
@@ -43,6 +45,7 @@ public final class RegressionInstrumentation extends Instrumentation {
     private int checks;
     private String scenario;
     private String localLanguage;
+    private JSONObject koreanStrings;
     private Activity settings;
     private UiAutomation automation;
 
@@ -78,7 +81,9 @@ public final class RegressionInstrumentation extends Instrumentation {
     }
 
     private String text(String key) {
-        return settings.getString(settings.getResources().getIdentifier(key,"string",settings.getPackageName()));
+        int id = settings.getResources().getIdentifier(key, "string", settings.getPackageName());
+        String fallback = settings.getString(id);
+        return localLanguage.equals("ko") ? koreanStrings.optString(key, fallback) : fallback;
     }
 
     private void invoke(String name,Class<?>[] types,Object... values) {
@@ -194,6 +199,9 @@ public final class RegressionInstrumentation extends Instrumentation {
             scenario=args.getString("scenario","activity-ko-cached-en");
             localLanguage=scenario.equals("english-fallback") ? "zz" : "ko";
             Context base=getTargetContext();
+            try (Scanner fixture = new Scanner(base.getAssets().open("morphe/strings/ko.json"), "UTF-8")) {
+                koreanStrings = new JSONObject(fixture.useDelimiter("\\A").next());
+            }
             Utils.context=locale(base,scenario.equals("english-fallback") ? "ko" : "en");
             HostActivity host=(HostActivity)startActivitySync(new Intent().setClassName(base.getPackageName(),HostActivity.class.getName()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             Utils.activity=host;
@@ -209,7 +217,7 @@ public final class RegressionInstrumentation extends Instrumentation {
             waitForIdleSync();
             runOnMainSync(()->{
                 int title=entry.getResources().getIdentifier("morphe_wireguard_settings_title","string",entry.getPackageName());
-                equal("entry XML title",entry.getPreferenceScreen().getPreference(0).getTitle(),entry.getString(title));
+                equal("platform XML default title",entry.getPreferenceScreen().getPreference(0).getTitle(),entry.getString(title));
                 entry.finish();
             });
             settings=startActivitySync(new Intent().setClassName(base.getPackageName(),WireGuardSettingsActivity.class.getName()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

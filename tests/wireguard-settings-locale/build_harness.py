@@ -3,7 +3,7 @@
 # See the included NOTICE file for additional GPLv3 Section 7 requirements.
 """Build a standalone Android WireGuard settings locale regression APK.
 
-Real sources: Activity, BaseActivityHook, StringRef, ResourceUtils, ResourceType.
+Real sources: Activity, BaseActivityHook and the string resource lookup.
 Real Android runtime resources/widgets/dialogs; collaborators are explicit stubs.
 This is not a YouTube/Music integration test. No native transport is exercised.
 """
@@ -27,6 +27,8 @@ STUBS = {
         public final class Logger {
           public static void printException(Supplier<String> s) { android.util.Log.e("WG-Locale",s.get()); }
           public static void printException(Supplier<String> s, Throwable t) { android.util.Log.e("WG-Locale",s.get(),t); }
+          public static void printDebug(Supplier<String> s) {}
+          public static void printInfo(Supplier<String> s) {}
         }''',
     'app/morphe/extension/shared/Utils.java': '''
         package app.morphe.extension.shared;
@@ -76,16 +78,39 @@ STUBS = {
         public class ToolbarPreferenceFragment extends PreferenceFragment {
           public static Drawable getBackButtonDrawable(){return null;}
           public static void setNavigationBarColor(Window w){}
+          public static void applyToolbarTitleStyle(android.widget.TextView title){}
           public static void addToolbarButton(Toolbar toolbar,String icon,String description,Runnable click){
             ImageButton button=new ImageButton(toolbar.getContext());button.setContentDescription(description);
             button.setOnClickListener(v->click.run());toolbar.addView(button);
           }
+        }''',
+    'app/morphe/extension/shared/settings/preference/ToolbarButtons.java': '''
+        package app.morphe.extension.shared.settings.preference;
+        import android.widget.Toolbar;
+        public final class ToolbarButtons {
+          public static final String APP_INFO_ICON="info", APP_INFO_ICON_BOLD="info_bold";
+          public static void addToolbarButton(Toolbar toolbar,String icon,String bold,String description,Runnable click){
+            ToolbarPreferenceFragment.addToolbarButton(toolbar,icon,description,click);
+          }
+        }''',
+    'app/morphe/extension/shared/settings/search/BaseSearchViewController.java': '''
+        package app.morphe.extension.shared.settings.search;
+        public abstract class BaseSearchViewController {}''',
+    'app/morphe/extension/shared/settings/search/ToolbarSearchViewController.java': '''
+        package app.morphe.extension.shared.settings.search;
+        import android.app.Activity;
+        import android.widget.Toolbar;
+        import app.morphe.extension.shared.settings.preference.ToolbarPreferenceFragment;
+        public final class ToolbarSearchViewController extends BaseSearchViewController {
+          public ToolbarSearchViewController(Activity activity, Toolbar toolbar, ToolbarPreferenceFragment fragment) {}
         }''',
     'app/morphe/extension/shared/theme/ThemeUtils.java': '''
         package app.morphe.extension.shared.theme;
         public final class ThemeUtils { public static int getAppBackgroundColor(){return 0xffffffff;} public static int getAppForegroundColor(){return 0xff000000;} }
         ''',
     'app/morphe/extension/shared/ui/Dim.java': 'package app.morphe.extension.shared.ui; public final class Dim { public static int dp16=16; }',
+    'app/morphe/extension/shared/ui/LanguageDirection.java': 'package app.morphe.extension.shared.ui; public final class LanguageDirection { public static void apply(android.view.View view) {} }',
+    'app/morphe/extension/shared/patches/SettingsAssistantPatch.java': 'package app.morphe.extension.shared.patches; public final class SettingsAssistantPatch { public static boolean isPatchIncluded() { return false; } }',
     'app/morphe/extension/shared/patches/SettingsNamePatch.java': 'package app.morphe.extension.shared.patches; public final class SettingsNamePatch { public static String getSettingsName(){return "Morphe";} }',
     'app/morphe/extension/shared/wireguard/WireGuardConfigStore.java': '''
         package app.morphe.extension.shared.wireguard;
@@ -144,6 +169,9 @@ def main():
         data = (subprocess.check_output(['git', 'show', a.baseline_commit + ':' + base + name], cwd=a.source)
                 if a.baseline_commit else (a.source / base / name).read_bytes())
         write('app/morphe/extension/shared/' + name, data, ('git:' + a.baseline_commit) if a.baseline_commit else 'current production source')
+    string_resources = a.source / base / 'WireGuardStringResources.java'
+    if not a.baseline_commit and string_resources.is_file():
+        write('app/morphe/extension/shared/WireGuardStringResources.java', string_resources.read_bytes(), 'current production source')
     for name in ('StringRef.java', 'ResourceUtils.java', 'ResourceType.java'):
         data = (a.library / 'extension-library/src/main/java/app/morphe/extension/shared' / name).read_bytes()
         write('app/morphe/extension/shared/' + name, data, 'exact public extension dependency')
@@ -166,6 +194,17 @@ def main():
         strings = {e.get('name'): ''.join(e.itertext()) for e in root if e.get('name','').startswith('morphe_wireguard_')}
         assert len(strings) == 60 and all(v.strip() for v in strings.values()), 'Expected 60 nonempty WireGuard resources'
         locale_tables[folder] = strings
+        marker = ET.Element('string', name='morphe_translations_file', translatable='false')
+        if folder == 'values-ko':
+            translations = a.output / 'assets/morphe/strings'
+            translations.mkdir(parents=True)
+            entries = {e.get('name'): ''.join(e.itertext()).replace("\\'", "'") for e in root}
+            # Exercises one missing translation in an otherwise available catalogue.
+            entries.pop('morphe_settings_navigate_up')
+            (translations / 'ko.json').write_text(json.dumps(entries, ensure_ascii=False), encoding='utf-8')
+            root.clear()
+            marker.text = 'ko'
+        root.append(marker)
         ET.ElementTree(root).write(res / folder / 'strings.xml', encoding='utf-8', xml_declaration=True)
     assert locale_tables['values'].keys() == locale_tables['values-ko'].keys(), 'English/Korean resource key sets differ'
     for key in ('morphe_wireguard_import', 'morphe_wireguard_saved_disabled', 'morphe_wireguard_error_invalid_endpoint'):
@@ -181,13 +220,15 @@ def main():
     run([a.jdk / 'bin/javac', '--release', '17', '-cp', android, '-d', classes, *sorted(src.rglob('*.java'))])
     run([a.jdk / 'bin/jar', 'cf', a.output / 'classes.jar', '-C', classes, '.'])
     run([tools / 'aapt2', 'compile', '--dir', res, '-o', a.output / 'resources.zip'])
-    run([tools / 'aapt2', 'link', '-I', android, '--manifest', manifest, '-o', a.output / 'unsigned.apk', a.output / 'resources.zip'])
+    run([tools / 'aapt2', 'link', '-I', android, '--manifest', manifest, '-A', a.output / 'assets',
+         '-o', a.output / 'unsigned.apk', a.output / 'resources.zip'])
     run([tools / 'd8', '--min-api', '26', '--lib', android, '--output', dex, a.output / 'classes.jar'])
     with zipfile.ZipFile(a.output / 'unsigned.apk', 'a') as z: z.write(dex / 'classes.dex', 'classes.dex')
     key = a.output / 'ephemeral-test-only.jks'
     run([a.jdk / 'bin/keytool', '-genkeypair', '-keystore', key, '-storepass', 'android', '-keypass', 'android', '-alias', 'test', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '2', '-dname', 'CN=Ephemeral Locale Regression Test'])
     run([tools / 'apksigner', 'sign', '--ks', key, '--ks-pass', 'pass:android', '--out', a.output / 'harness.apk', a.output / 'unsigned.apk'])
     resources = {str(f.relative_to(res)): hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(res.rglob('*')) if f.is_file()}
+    resources['assets/morphe/strings/ko.json'] = hashlib.sha256((translations / 'ko.json').read_bytes()).hexdigest()
     (a.output / 'build-result.json').write_text(json.dumps({'status':'PASS','variant':a.variant,'package':package,'apk_sha256':hashlib.sha256((a.output/'harness.apk').read_bytes()).hexdigest(),'source_snapshot':copied,'resource_snapshot':resources,'korean_original_sha256':hashlib.sha256(a.korean_resources.read_bytes()).hexdigest(),'scope':'Standalone real Android UI with documented collaborator stubs; not target-app acceptance'},indent=2)+'\n')
     print('PASS built', a.output / 'harness.apk', flush=True)
 

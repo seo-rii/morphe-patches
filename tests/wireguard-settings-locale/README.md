@@ -2,8 +2,11 @@
 
 This optional test builds the production `WireGuardSettingsActivity` and
 `BaseActivityHook`, plus the public dependency's actual `StringRef`,
-`ResourceUtils` and `ResourceType`. Android preferences, resources, toolbars and
-dialogs run on a disposable emulator. Transport, stored settings, theme helpers
+`ResourceUtils` and `ResourceType`. The fixture stores English strings in
+Android resources and Korean strings in a Morphe JSON asset. The Korean asset
+omits the navigation description so the test exercises English fallback for an
+individual key. Android preferences, resources, toolbars and dialogs run on a
+disposable emulator. Transport, stored settings, theme helpers
 and profile operations are explicit test collaborators, not a live backend.
 It does not install or validate YouTube/Music, use a provider profile, or test
 AndroidKeyStore, native networking, playback or system VPN coexistence.
@@ -14,8 +17,9 @@ distinguish the APKs. Each runs four fresh-process scenarios: Korean Activity wi
 cached English strings; the same without priming the cache; Morphe Korean with
 cached English; and an unsupported locale's English fallback with cached Korean.
 The runner requires the old implementation to fail and the fixed one to pass.
-It checks the XML entry, internal titles/summaries/states, toolbar/navigation
-description, validation details and enable/disable/removal dialogs. Toast display,
+It checks the XML entry's platform default, internal titles/summaries/states,
+toolbar/navigation description, validation details and enable/disable/removal
+dialogs. Toast display,
 license contents, target-app themes and text wrapping remain outside this test.
 
 ## Build

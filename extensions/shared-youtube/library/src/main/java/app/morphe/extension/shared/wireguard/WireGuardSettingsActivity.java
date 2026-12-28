@@ -10,7 +10,6 @@ import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.AssetManager;
-import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.preference.Preference;
@@ -18,6 +17,7 @@ import android.preference.PreferenceFragment;
 import android.preference.PreferenceScreen;
 import android.preference.SwitchPreference;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -37,17 +37,20 @@ import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.ResourceType;
 import app.morphe.extension.shared.ResourceUtils;
 import app.morphe.extension.shared.Utils;
+import app.morphe.extension.shared.WireGuardStringResources;
 import app.morphe.extension.shared.settings.BaseActivityHook;
 import app.morphe.extension.shared.settings.SharedYouTubeSettings;
+import app.morphe.extension.shared.settings.preference.ToolbarButtons;
 import app.morphe.extension.shared.settings.preference.ToolbarPreferenceFragment;
 import app.morphe.extension.shared.theme.ThemeUtils;
+import app.morphe.extension.shared.ui.Dim;
 
 /**
  * Morphe preference UI with no VpnService, storage permission, account login or secret export.
  * The native backend is loaded only after an explicit import/enable or enabled network use.
  */
 @SuppressWarnings({"unused", "deprecation"})
-public final class WireGuardSettingsActivity extends BaseActivityHook {
+public final class WireGuardSettingsActivity extends Activity {
     private static final int IMPORT_REQUEST = 0x5747;
     private static final int PAGE_PADDING_DP = 20;
     private static final String LICENSE_ASSET_PATH = "wireguard/licenses";
@@ -65,19 +68,21 @@ public final class WireGuardSettingsActivity extends BaseActivityHook {
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
-        customizeActivityTheme(this);
+        applySettingsTheme();
         super.onCreate(savedInstanceState);
         setTitle(localizedString("morphe_wireguard_settings_title"));
-        setContentView(getContentViewResourceId());
+        setContentView(BaseActivityHook.LAYOUT_MORPHE_SETTINGS_WITH_TOOLBAR);
         getWindow().getDecorView().setBackgroundColor(ThemeUtils.getAppBackgroundColor());
 
-        Fragment restored = getFragmentManager().findFragmentById(ID_MORPHE_SETTINGS_FRAGMENTS);
+        int fragmentContainer = ResourceUtils.getIdentifierOrThrow(this, ResourceType.ID,
+                "morphe_settings_fragments");
+        Fragment restored = getFragmentManager().findFragmentById(fragmentContainer);
         settingsFragment = restored instanceof SettingsFragment
                 ? (SettingsFragment) restored : new SettingsFragment();
-        createToolbar(this, settingsFragment);
+        createSettingsToolbar();
         if (!(restored instanceof SettingsFragment)) {
             getFragmentManager().beginTransaction()
-                    .replace(ID_MORPHE_SETTINGS_FRAGMENTS, settingsFragment)
+                    .replace(fragmentContainer, settingsFragment)
                     .commit();
         }
         refreshState();
@@ -95,46 +100,45 @@ public final class WireGuardSettingsActivity extends BaseActivityHook {
         super.onDestroy();
     }
 
-    @Override
-    protected void customizeActivityTheme(Activity activity) {
+    private void applySettingsTheme() {
         // Reuse the themes selected by the existing Morphe settings hooks.
         final int musicTheme = ResourceUtils.getIdentifier(
                 ResourceType.STYLE, "Theme.Morphe.YouTubeMusic.Settings");
         if (musicTheme != 0) {
             Utils.setIsDarkModeEnabled(true);
-            activity.setTheme(musicTheme);
+            setTheme(musicTheme);
         } else {
-            activity.setTheme(ResourceUtils.getIdentifierOrThrow(ResourceType.STYLE,
+            setTheme(ResourceUtils.getIdentifierOrThrow(ResourceType.STYLE,
                     Utils.isDarkModeEnabled() ? "Theme.YouTube.Settings.Dark" : "Theme.YouTube.Settings"));
         }
     }
 
-    @Override
-    protected int getToolbarBackgroundColor() {
-        return ThemeUtils.getAppBackgroundColor();
-    }
+    private void createSettingsToolbar() {
+        View placeholder = findViewById(ResourceUtils.getIdentifierOrThrow(this, ResourceType.ID,
+                "morphe_toolbar"));
+        ViewGroup parent = (ViewGroup) placeholder.getParent();
+        int index = parent.indexOfChild(placeholder);
+        parent.removeViewAt(index);
+        ToolbarPreferenceFragment.setNavigationBarColor(getWindow());
 
-    @Override
-    protected Drawable getNavigationIcon() {
-        return ToolbarPreferenceFragment.getBackButtonDrawable();
-    }
-
-    @Override
-    protected View.OnClickListener getNavigationClickListener(Activity activity) {
-        return view -> activity.finish();
-    }
-
-    @Override
-    protected void onPostToolbarSetup(Activity activity, Toolbar toolbar, PreferenceFragment fragment) {
+        Toolbar toolbar = new Toolbar(parent.getContext());
+        toolbar.setBackgroundColor(ThemeUtils.getAppBackgroundColor());
+        toolbar.setNavigationIcon(ToolbarPreferenceFragment.getBackButtonDrawable());
+        toolbar.setNavigationOnClickListener(view -> finish());
         toolbar.setTitle(localizedString("morphe_wireguard_settings_title"));
         toolbar.setNavigationContentDescription(localizedString("morphe_settings_navigate_up"));
+        toolbar.setTitleMarginStart(Dim.dp16);
+        toolbar.setTitleMarginEnd(Dim.dp16);
+        TextView title = Utils.getChildView(toolbar, false, TextView.class::isInstance);
+        if (title != null) ToolbarPreferenceFragment.applyToolbarTitleStyle(title);
         toolbar.setFilterTouchesWhenObscured(true);
-        ToolbarPreferenceFragment.addToolbarButton(toolbar, "morphe_settings_screen_00_about",
+        ToolbarButtons.addToolbarButton(toolbar, ToolbarButtons.APP_INFO_ICON, ToolbarButtons.APP_INFO_ICON_BOLD,
                 localizedString("morphe_settings_screen_info_title"), () -> new AlertDialog.Builder(this)
                         .setTitle(localizedString("morphe_wireguard_settings_title"))
                         .setMessage(localizedString("morphe_wireguard_intro"))
                         .setPositiveButton(android.R.string.ok, null)
                         .show());
+        parent.addView(toolbar, index, placeholder.getLayoutParams());
     }
 
     private void refreshState() {
@@ -300,8 +304,7 @@ public final class WireGuardSettingsActivity extends BaseActivityHook {
     }
 
     private String localizedString(String key) {
-        // Match this screen's locale without reusing process-wide cached string values.
-        return getString(ResourceUtils.getIdentifierOrThrow(this, ResourceType.STRING, key));
+        return WireGuardStringResources.getString(this, key);
     }
 
     private void toast(String key) {
