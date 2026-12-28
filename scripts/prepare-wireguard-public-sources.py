@@ -7,10 +7,13 @@ import subprocess
 
 
 SOURCES = {
-    "morphe-patches-gradle-plugin": "5b7e4619931a8c78b7858e598e002222d37021b9",
-    "morphe-patches-library": "538d9a6574cbacb4ca66d8b687c44d93b2d8d470",
-    "morphe-patcher": "d19545e8505e0329cc640723cb8ff91eddd3cd05",
-    "ARSCLib": "675bed2de397097400ba6f0c808e28005ae5aa53",
+    "morphe-patches-gradle-plugin": "bd6d385debf7d0f5870987483a9467dfdb5e176d",
+    "morphe-patches-library": "b963fba952c289152c7a20825f2a991b73423960",
+    "morphe-patcher": "b9720eab53db7363d446299af4f37131d8c556fa",
+    "ARSCLib": "e016e76dcce891872da34a595b7ea27b524c1c91",
+    "smali": "a68ae1212f05b36b47c7dd6c2deac2afe55a0958",
+    "libass-jni": "bf543d4df82aa36d99828823744689433b5c7ccc",
+    "quackjs-java": "d2c86fc1142e7a8e144c3959d869492e91497f0b",
 }
 
 
@@ -30,14 +33,7 @@ def main():
         actual = subprocess.check_output(["git", "-C", str(destination), "rev-parse", "HEAD"], text=True).strip()
         if actual != commit:
             raise RuntimeError(f"Unexpected public source revision: {name}")
-    # The released plugin otherwise requires a token during configuration even
-    # when all Morphe modules are supplied by public composite builds.
-    patch = Path(__file__).resolve().parents[1] / "build-support/wireguard-public-plugin.patch"
-    plugin = directory / "morphe-patches-gradle-plugin"
-    subprocess.run(["git", "-C", str(plugin), "apply", "--check", str(patch)], check=True)
-    subprocess.run(["git", "-C", str(plugin), "apply", str(patch)], check=True)
     print(f"Prepared pinned public sources in {directory}")
-    print("No binaries were published and no credentials were used.")
 
 
 if __name__ == "__main__":
