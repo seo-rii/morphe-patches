@@ -305,6 +305,10 @@ class AbiDerivationIntegrityTest(unittest.TestCase):
                   + "b" * 64 + "\nSigner (minSdkVersion=24, maxSdkVersion=32) certificate SHA-256 digest: "
                   + legacy + "\nSource Stamp Signer certificate SHA-256 digest: " + "c" * 64 + "\n")
         self.assertEqual(INSPECTOR.signer_digests(output), {modern, legacy})
+        build_tools_37 = (output.replace("Signer (minSdkVersion=33", "V3.1 Signer: (minSdkVersion=33")
+                          .replace("Signer (minSdkVersion=24", "V3.0 Signer: (minSdkVersion=24")
+                          .replace("Source Stamp Signer certificate", "Source Stamp Signer: certificate"))
+        self.assertEqual(INSPECTOR.signer_digests(build_tools_37), {modern, legacy})
 
 
 class InjectionMarkerTest(unittest.TestCase):

@@ -249,7 +249,7 @@ def signer_digests(output):
     # Modern APKs rotate certificates by Android SDK range. Source-stamp and
     # public-key digests are different identities and must not satisfy this check.
     selector = r"(?:#\d+|\(minSdkVersion=\d+, maxSdkVersion=\d+\))"
-    matches = re.findall(r"(?m)^Signer (" + selector
+    matches = re.findall(r"(?m)^((?:Signer |V3\.[012] Signer: )" + selector
                          + r") certificate SHA-256 digest: ([0-9a-fA-F:]+)$", output)
     require(matches and len(matches) == len({number for number, _ in matches}),
             "Source APK signer report is missing or ambiguous")
