@@ -39,6 +39,9 @@ public final class WireGuardBundleSmoke {
             for (Patch dependency : entry.getValue().getDependencies()) {
                 if (!"Network proxy".equals(dependency.getName())) continue;
                 networkDependencies++;
+                if (!dependency.getDefault()) {
+                    throw new AssertionError("Network proxy must be default-selected: " + entry.getKey());
+                }
                 if (dependency.getCompatibility() == null || dependency.getCompatibility().size() != 1
                         || !entry.getKey().equals(dependency.getCompatibility().get(0).getPackageName())) {
                     throw new AssertionError("Cross-app Network proxy dependency: " + entry.getKey());
@@ -52,12 +55,12 @@ public final class WireGuardBundleSmoke {
                 .getCompatibility().get(0);
         Set<String> musicVersions = new HashSet<>();
         music.getTargets().forEach(target -> musicVersions.add(target.getVersion()));
-        if (!musicVersions.equals(Set.of("9.15.51", "9.20.53", "9.30.53", "9.43.51", "9.44.52", "9.45.51"))) {
+        if (!musicVersions.equals(Set.of("9.15.51", "9.35.54", "9.44.56", "9.50.51", "9.51.51"))) {
             throw new AssertionError("Unexpected Music compatibility targets: " + musicVersions);
         }
         System.out.println("PASS real Morphe JAR loader: " + patches.size() + " patches discovered");
-        System.out.println("PASS two default-selected WireGuard patches, one per app, with matching Network proxy dependencies");
-        System.out.println("PASS Music declares its own six compatibility targets, not YouTube versions");
+        System.out.println("PASS two default-selected WireGuard patches with default-selected app-specific Network proxy dependencies");
+        System.out.println("PASS Music declares its five app-specific compatibility targets");
         System.out.println("APK application and Android DEX loading were NOT executed by this JVM check");
     }
 }

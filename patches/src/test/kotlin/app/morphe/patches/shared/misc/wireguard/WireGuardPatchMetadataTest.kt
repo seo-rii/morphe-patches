@@ -6,14 +6,16 @@ import app.morphe.patches.youtube.misc.proxy.networkProxyPatch as youtubeNetwork
 import app.morphe.patches.youtube.misc.wireguard.wireGuardProxyPatch as youtubeWireGuardPatch
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
 
 class WireGuardPatchMetadataTest {
     @Test
     fun `both apps include distinct default-selected patches with app-local dependency graphs`() {
         assertTrue(youtubeWireGuardPatch.default)
         assertTrue(musicWireGuardPatch.default)
+        assertTrue(youtubeNetworkProxyPatch.default)
+        assertTrue(musicNetworkProxyPatch.default)
         assertEquals("WireGuard proxy (experimental)", youtubeWireGuardPatch.name)
         assertEquals(youtubeWireGuardPatch.name, musicWireGuardPatch.name)
         assertNotEquals(youtubeWireGuardPatch, musicWireGuardPatch)
@@ -27,10 +29,13 @@ class WireGuardPatchMetadataTest {
             youtubeWireGuardPatch.compatibility!!.single().packageName)
         val music = musicWireGuardPatch.compatibility!!.single()
         assertEquals("com.google.android.apps.youtube.music", music.packageName)
-        assertEquals(setOf("9.15.51", "9.20.53", "9.30.53"),
-            music.targets.filterNot { it.isExperimental }.map { it.version }.toSet())
-        assertEquals(setOf("9.43.51", "9.44.52", "9.45.51"),
-            music.targets.filter { it.isExperimental }.map { it.version }.toSet())
-        assertEquals(setOf(26), music.targets.map { it.minSdk }.toSet())
+        assertEquals(
+            mapOf("9.15.51" to 26, "9.35.54" to 26),
+            music.targets.filterNot { it.isExperimental }.associate { it.version to it.minSdk },
+        )
+        assertEquals(
+            mapOf("9.44.56" to 26, "9.50.51" to 28, "9.51.51" to 28),
+            music.targets.filter { it.isExperimental }.associate { it.version to it.minSdk },
+        )
     }
 }

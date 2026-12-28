@@ -34,7 +34,7 @@ internal fun baseNetworkProxyPatch(
     name = "Network proxy",
     description = "Adds settings to route supported network requests through an HTTP or HTTPS proxy. " +
             "Including this patch may cause connectivity problems on certain devices",
-    default = false
+    default = true
 ) {
 
     block()
