@@ -7,11 +7,11 @@ import subprocess
 
 
 SOURCES = {
-    "morphe-patches-gradle-plugin": "bd6d385debf7d0f5870987483a9467dfdb5e176d",
-    "morphe-patches-library": "b963fba952c289152c7a20825f2a991b73423960",
-    "morphe-patcher": "b9720eab53db7363d446299af4f37131d8c556fa",
-    "ARSCLib": "e016e76dcce891872da34a595b7ea27b524c1c91",
-    "smali": "a68ae1212f05b36b47c7dd6c2deac2afe55a0958",
+    "morphe-patches-gradle-plugin": "cddd5a9cb6e3311f0c02f9226c23cdc479849766",
+    "morphe-patches-library": "20ff4a161fbd3a648786fbe843e42155c75a508d",
+    "morphe-patcher": "573a851b978a60c07ab6c1b2948a283e7f0f9421",
+    "ARSCLib": "cee82d6692c7f21450c825f1a94818fe6d1d9a0a",
+    "smali": "3f70846653d62e7f08ba6803395e36911bb75169",
     "libass-jni": "bf543d4df82aa36d99828823744689433b5c7ccc",
     "quackjs-java": "d2c86fc1142e7a8e144c3959d869492e91497f0b",
 }

@@ -1,10 +1,16 @@
 # App-local WireGuard preview — 비공식 Morphe 수정본
 
-WireGuard v2.8.1은 YouTube와 YouTube Music용 앱 내부 프록시를 포함한
-**비공식 실험 배포판**입니다. Morphe Patches v2.8.0을 포함한 공식 `main` 커밋
-`99002f12e624a9003d5379faf25a22adb9d04aa1`을 기반으로 합니다.
-[v2.8.1 변경 및 검증 기록](docs/wireguard-upstream-2.8.1.md)과
+WireGuard v2.9.0은 YouTube와 YouTube Music용 앱 내부 프록시를 포함한
+**비공식 실험 배포판**입니다. 공식 Morphe Patches v2.9.0과 배포 메타데이터를
+포함한 커밋 `f963c9168d3317f1974e01cea2abfb2917f3fbc3`을 기반으로 합니다.
+[v2.9.0 변경 및 검증 기록](docs/wireguard-upstream-2.9.0.md)과
 [기기 검증 절차](docs/wireguard-device-acceptance.md)를 참고하세요.
+
+## v2.9.0 변경
+
+- Morphe Patches v2.9.0의 패치와 앱 호환 버전을 반영합니다.
+- YouTube Music의 발음 사전 다운로드에 공용 프록시를 적용합니다. 업스트림의
+  재시도, 리다이렉트 및 오류 처리를 따릅니다.
 
 ## v2.8.1 변경
 
@@ -73,8 +79,8 @@ TCP/IP 스택과 공식 `wireguard-go`를 통해 WireGuard 서버로 전달합�
 
 | 항목 | 범위 |
 | --- | --- |
-| YouTube | 권장 21.23.492 / 21.28.208 / 21.35.448, 실험 21.49.128 / 21.50.524. 20.26.46은 WireGuard 설치를 건너뜀 |
-| YouTube Music | 권장 9.15.51 / 9.35.54, 실험 9.44.56 / 9.50.51 / 9.51.51 |
+| YouTube | 권장 21.23.492 / 21.28.208 / 21.35.448 / 21.40.166, 실험 21.49.128 / 21.50.524 / 21.51.370. 20.26.46은 WireGuard 설치를 건너뜀 |
+| YouTube Music | 권장 9.15.51 / 9.35.54 / 9.40.51, 실험 9.44.56 / 9.50.51 / 9.51.51 |
 | APK ABI | arm64-v8a 또는 x86_64 포함. 범용 APK의 32비트 라이브러리 유지. WireGuard 실행은 64비트 프로세스에서 지원 |
 | 설치 | 일반 APK 설치 |
 | 프로필 | 단일 Interface/Peer, UTF-8, 최대 64 KiB |
@@ -114,7 +120,7 @@ GitHub 토큰 없이 실행할 수 있는 Gradle 빌드 명령을 기록했습�
 네이티브 payload는 Gradle의 `processResources` 전에 소스에서 자동으로 만듭니다.
 Go 1.26.10, Android NDK 28.2.13676358, API 26이 필요합니다. 산출물은
 `native/wireguard/build/android/<abi>/libmorphewireguard.so`와
-`patches/build/libs/patches-2.8.1.mpp`입니다.
+`patches/build/libs/patches-2.9.0.mpp`입니다.
 
 최종 번들 생성 뒤 JVM/Android DEX 기본 선택을 모두 확인합니다.
 `scripts/set-wireguard-defaults.py verify`는 검사용으로만 사용할 수 있습니다.

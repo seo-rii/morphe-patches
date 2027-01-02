@@ -30,7 +30,7 @@ class WireGuardPatchMetadataTest {
         val music = musicWireGuardPatch.compatibility!!.single()
         assertEquals("com.google.android.apps.youtube.music", music.packageName)
         assertEquals(
-            mapOf<String?, Int?>("9.15.51" to 26, "9.35.54" to 26),
+            mapOf<String?, Int?>("9.15.51" to 26, "9.35.54" to 26, "9.40.51" to 26),
             music.targets.filterNot { it.isExperimental }.associate { it.version to it.minSdk },
         )
         assertEquals(

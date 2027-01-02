@@ -1,7 +1,7 @@
 # Building the unofficial WireGuard bundle from source
 
-The v2.8.1 source is based on the official Morphe Patches `main` at
-`99002f12e624a9003d5379faf25a22adb9d04aa1`, which includes the v2.8.0 release and
+The v2.9.0 source is based on the official Morphe Patches `main` at
+`f963c9168d3317f1974e01cea2abfb2917f3fbc3`, which includes the v2.9.0 release and
 its published metadata. The app-local WireGuard implementation and localized
 settings are included in the custom bundle.
 
@@ -41,11 +41,11 @@ The source ZIP includes snapshots for these pinned upstream dependencies.
 
 | Directory | Repository | Commit |
 | --- | --- | --- |
-| morphe-patches-gradle-plugin | MorpheApp/morphe-patches-gradle-plugin | bd6d385debf7d0f5870987483a9467dfdb5e176d |
-| morphe-patches-library | MorpheApp/morphe-patches-library | b963fba952c289152c7a20825f2a991b73423960 |
-| morphe-patcher | MorpheApp/morphe-patcher | b9720eab53db7363d446299af4f37131d8c556fa |
-| ARSCLib | MorpheApp/ARSCLib | e016e76dcce891872da34a595b7ea27b524c1c91 |
-| smali | MorpheApp/smali | a68ae1212f05b36b47c7dd6c2deac2afe55a0958 |
+| morphe-patches-gradle-plugin | MorpheApp/morphe-patches-gradle-plugin | cddd5a9cb6e3311f0c02f9226c23cdc479849766 |
+| morphe-patches-library | MorpheApp/morphe-patches-library | 20ff4a161fbd3a648786fbe843e42155c75a508d |
+| morphe-patcher | MorpheApp/morphe-patcher | 573a851b978a60c07ab6c1b2948a283e7f0f9421 |
+| ARSCLib | MorpheApp/ARSCLib | cee82d6692c7f21450c825f1a94818fe6d1d9a0a |
+| smali | MorpheApp/smali | 3f70846653d62e7f08ba6803395e36911bb75169 |
 | libass-jni | MorpheApp/libass-jni | bf543d4df82aa36d99828823744689433b5c7ccc |
 | quackjs-java | MorpheApp/quackjs-java | d2c86fc1142e7a8e144c3959d869492e91497f0b |
 
@@ -60,7 +60,7 @@ MPP. [libass-jni 0.1.2 source archive](https://github.com/MorpheApp/libass-jni/r
 
 Gradle resolves the pinned versions from Maven Central, Google Maven, the
 Gradle Plugin Portal and JitPack. The Go module service supplies dependencies
-for the native engine on a fresh build. Gradle plugin 2.3.1 makes GitHub
+for the native engine on a fresh build. Gradle plugin 2.4.0 makes GitHub
 Packages optional, so a GitHub token is unnecessary.
 
 Run these commands from `morphe-wireguard/` within the extracted source ZIP or
@@ -104,7 +104,7 @@ releases that used GitHub Packages.
 Use actual paths for the bundle and installed Android SDK/NDK:
 
 ```sh
-wireguard_bundle=patches/build/libs/patches-2.8.1.mpp
+wireguard_bundle=patches/build/libs/patches-2.9.0.mpp
 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 python3 scripts/verify-wireguard-bundle.py "$wireguard_bundle" \
   --dexdump "$ANDROID_HOME/build-tools/37.0.0/dexdump"

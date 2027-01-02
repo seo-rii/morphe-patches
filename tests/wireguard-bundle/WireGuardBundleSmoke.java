@@ -55,12 +55,12 @@ public final class WireGuardBundleSmoke {
                 .getCompatibility().get(0);
         Set<String> musicVersions = new HashSet<>();
         music.getTargets().forEach(target -> musicVersions.add(target.getVersion()));
-        if (!musicVersions.equals(Set.of("9.15.51", "9.35.54", "9.44.56", "9.50.51", "9.51.51"))) {
+        if (!musicVersions.equals(Set.of("9.15.51", "9.35.54", "9.40.51", "9.44.56", "9.50.51", "9.51.51"))) {
             throw new AssertionError("Unexpected Music compatibility targets: " + musicVersions);
         }
         System.out.println("PASS real Morphe JAR loader: " + patches.size() + " patches discovered");
         System.out.println("PASS two default-selected WireGuard patches with default-selected app-specific Network proxy dependencies");
-        System.out.println("PASS Music declares its five app-specific compatibility targets");
+        System.out.println("PASS Music declares its six app-specific compatibility targets");
         System.out.println("APK application and Android DEX loading were NOT executed by this JVM check");
     }
 }
